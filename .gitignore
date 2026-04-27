@@ -1,0 +1,38 @@
+# ===== Node / Next.js =====
+node_modules/
+.next/
+out/
+dist/
+build/
+*.tsbuildinfo
+
+# ===== Env =====
+.env
+.env.local
+.env.*.local
+
+# ===== Go =====
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+backend/bin/
+backend/tmp/
+
+# ===== whatsmeow session store =====
+*.db
+*.db-shm
+*.db-wal
+session/
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
+
+# ===== IDE =====
+.idea/
+.vscode/
