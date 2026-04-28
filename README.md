@@ -21,13 +21,36 @@ indikator "Dibalas oleh", dan typing indicator realtime.
 - [ ] **Task 3** — WebSocket hub
 - [ ] **Task 4** — Next.js dashboard
 
-## Quick Start (Backend)
+## Quick Start (Dev Workflow)
+
+### 1. Database (sekali setup)
+
+```powershell
+docker run -d `
+  --name wa-team-chat-postgres `
+  -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres `
+  -e POSTGRES_DB=whatsapp_gateway `
+  -p 5436:5432 `
+  -v wa-team-chat-pgdata:/var/lib/postgresql/data `
+  --restart=unless-stopped postgres:16-alpine
+```
+
+### 2. Backend (live reload)
 
 ```bash
 cd backend
-cp .env.example .env       # edit DATABASE_URL & JWT_SECRET
+cp .env.example .env       # edit JWT_SECRET
 go mod tidy
-go run ./cmd/server
+go install github.com/air-verse/air@latest   # sekali saja
+air                                            # tiap dev
 ```
 
-Detail lengkap: lihat [`backend/README.md`](./backend/README.md).
+### 3. Frontend (dibuat di Task 4)
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Detail lengkap backend: [`backend/README.md`](./backend/README.md).
