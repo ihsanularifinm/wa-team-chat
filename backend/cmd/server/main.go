@@ -11,11 +11,15 @@ import (
 	"syscall"
 	"time"
 
+	whatsmeowClient "go.mau.fi/whatsmeow"
+	waLog "go.mau.fi/whatsmeow/util/log"
+
 	"github.com/zs/wa-team-chat/backend/internal/config"
 	"github.com/zs/wa-team-chat/backend/internal/database"
 	httpDelivery "github.com/zs/wa-team-chat/backend/internal/delivery/http"
 	"github.com/zs/wa-team-chat/backend/internal/repository"
 	"github.com/zs/wa-team-chat/backend/internal/usecase"
+	"github.com/zs/wa-team-chat/backend/internal/whatsapp"
 	"github.com/zs/wa-team-chat/backend/pkg/jwt"
 )
 
@@ -41,24 +45,69 @@ func main() {
 		log.Fatalf("migrate: %v", err)
 	}
 
-	// 3. Wiring layers
+	// 3. Repositories
 	userRepo := repository.NewUserRepository(pool)
+	contactRepo := repository.NewContactRepository(pool)
+	messageRepo := repository.NewMessageRepository(pool)
+
+	// 4. Auth (JWT) usecase + seed admin
 	jwtMgr := jwt.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
 	authUC := usecase.NewAuthUseCase(userRepo, jwtMgr)
 
-	// 4. Seed admin awal (idempotent — hanya kalau tabel users masih kosong)
 	if err := authUC.SeedAdminIfEmpty(rootCtx,
 		cfg.SeedAdminUsername, cfg.SeedAdminPassword, cfg.SeedAdminFullName,
 	); err != nil {
 		log.Fatalf("seed admin: %v", err)
 	}
 
-	// 5. HTTP router
+	// 5. WhatsApp manager (whatsmeow)
+	waLogger := waLog.Stdout("WAClient", "INFO", true)
+	waContainer, err := whatsapp.NewSQLStore(rootCtx, cfg.WhatsAppSessionDB, waLog.Stdout("WAStore", "WARN", true))
+	if err != nil {
+		log.Fatalf("whatsapp store: %v", err)
+	}
+
+	media, err := whatsapp.NewMediaDownloader(cfg.UploadsDir, cfg.MediaPublicURL)
+	if err != nil {
+		log.Fatalf("media downloader: %v", err)
+	}
+
+	// clientFn akan diisi setelah Manager dibuat (sebelum dipakai handler).
+	var waManager *whatsapp.Manager
+	clientFn := func() *whatsmeowClient.Client {
+		if waManager == nil {
+			return nil
+		}
+		return waManager.Client()
+	}
+	waHandler := whatsapp.NewMessageHandler(contactRepo, messageRepo, media, clientFn)
+	waManager = whatsapp.NewManager(waContainer, waHandler, waLogger)
+
+	// 6. Chat & WhatsApp use cases
+	chatUC := usecase.NewChatUseCase(contactRepo, messageRepo)
+	whatsappUC := usecase.NewWhatsAppUseCase(waManager)
+
+	// 7. HTTP handlers
+	mediaHandler, err := httpDelivery.NewMediaHandler(cfg.UploadsDir)
+	if err != nil {
+		log.Fatalf("media handler: %v", err)
+	}
+
 	router := httpDelivery.NewRouter(httpDelivery.RouterDeps{
-		AuthHandler: httpDelivery.NewAuthHandler(authUC),
-		JWTManager:  jwtMgr,
-		CORSOrigins: cfg.CORSOrigins,
+		AuthHandler:     httpDelivery.NewAuthHandler(authUC),
+		WhatsAppHandler: httpDelivery.NewWhatsAppHandler(whatsappUC),
+		ChatHandler:     httpDelivery.NewChatHandler(chatUC),
+		MediaHandler:    mediaHandler,
+		JWTManager:      jwtMgr,
+		CORSOrigins:     cfg.CORSOrigins,
 	})
+
+	// 8. Auto-reconnect WhatsApp jika sudah ada session sebelumnya
+	go func() {
+		if err := waManager.Connect(context.Background()); err != nil {
+			log.Printf("[whatsapp] auto-connect failed: %v (akan menunggu admin /api/whatsapp/connect)", err)
+		}
+	}()
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.HTTPPort,
@@ -85,6 +134,7 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("shutdown error: %v", err)
 	}
+	waManager.Disconnect()
 	log.Println("[server] bye")
 }
 

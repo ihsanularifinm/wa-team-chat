@@ -23,6 +23,11 @@ type Config struct {
 	SeedAdminUsername string
 	SeedAdminPassword string
 	SeedAdminFullName string
+
+	// WhatsApp
+	WhatsAppSessionDB string // path file SQLite untuk session whatsmeow
+	UploadsDir        string // folder lokal untuk simpan media incoming
+	MediaPublicURL    string // URL prefix yang dilihat client (mis. "/api/media")
 }
 
 // Load membaca .env (jika ada) lalu memetakan environment variable ke Config.
@@ -39,6 +44,9 @@ func Load() (*Config, error) {
 		SeedAdminUsername: getEnv("SEED_ADMIN_USERNAME", "admin"),
 		SeedAdminPassword: getEnv("SEED_ADMIN_PASSWORD", "admin123"),
 		SeedAdminFullName: getEnv("SEED_ADMIN_FULLNAME", "Administrator"),
+		WhatsAppSessionDB: getEnv("WHATSAPP_SESSION_DB", "./session/whatsmeow.db"),
+		UploadsDir:        getEnv("UPLOADS_DIR", "./uploads"),
+		MediaPublicURL:    getEnv("MEDIA_PUBLIC_URL", "/api/media"),
 	}
 
 	expiryHours, err := strconv.Atoi(getEnv("JWT_EXPIRY_HOURS", "24"))

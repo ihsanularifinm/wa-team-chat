@@ -13,9 +13,12 @@ import (
 
 // RouterDeps adalah dependency injection bundle untuk membangun router.
 type RouterDeps struct {
-	AuthHandler *AuthHandler
-	JWTManager  *jwt.Manager
-	CORSOrigins []string
+	AuthHandler     *AuthHandler
+	WhatsAppHandler *WhatsAppHandler
+	ChatHandler     *ChatHandler
+	MediaHandler    *MediaHandler
+	JWTManager      *jwt.Manager
+	CORSOrigins     []string
 }
 
 // NewRouter merangkai seluruh route dan middleware.
@@ -55,10 +58,32 @@ func NewRouter(deps RouterDeps) http.Handler {
 			})
 		})
 
-		// Placeholder untuk Task 2 & 3:
-		// api.Route("/whatsapp", ...)  ->  QR & session
-		// api.Route("/chats",   ...)   ->  chat list / messages
-		// api.Get("/ws",        ...)   ->  WebSocket upgrade
+		// Semua route di bawah perlu JWT.
+		api.Group(func(p chi.Router) {
+			p.Use(JWTAuth(deps.JWTManager))
+
+			// ----- WhatsApp session management -----
+			p.Route("/whatsapp", func(wr chi.Router) {
+				// /status boleh agen juga (untuk indicator connected/disconnected)
+				wr.Get("/status", deps.WhatsAppHandler.Status)
+
+				// Operasi sensitive — admin only
+				wr.Group(func(ar chi.Router) {
+					ar.Use(RequireAdmin)
+					ar.Post("/connect", deps.WhatsAppHandler.Connect)
+					ar.Get("/qr", deps.WhatsAppHandler.QR)
+					ar.Post("/logout", deps.WhatsAppHandler.Logout)
+				})
+			})
+
+			// ----- Inbox (contact + messages) -----
+			p.Get("/contacts", deps.ChatHandler.ListContacts)
+			p.Get("/contacts/{id}/messages", deps.ChatHandler.ListMessages)
+			p.Post("/messages/{id}/read", deps.ChatHandler.MarkRead)
+
+			// ----- Media file (auth required) -----
+			p.Get("/media/*", deps.MediaHandler.Serve)
+		})
 	})
 
 	return r

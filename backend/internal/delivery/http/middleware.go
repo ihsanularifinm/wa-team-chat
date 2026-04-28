@@ -47,3 +47,20 @@ func JWTAuth(jwtMgr *jwt.Manager) func(next http.Handler) http.Handler {
 		})
 	}
 }
+
+// RequireAdmin meneruskan request hanya kalau claims.Role == "admin".
+// Wajib di-pasang SETELAH JWTAuth.
+func RequireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claims, ok := ClaimsFromContext(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "missing auth context")
+			return
+		}
+		if claims.Role != "admin" {
+			writeError(w, http.StatusForbidden, "admin role required")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

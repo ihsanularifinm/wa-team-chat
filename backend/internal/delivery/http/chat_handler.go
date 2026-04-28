@@ -1,0 +1,109 @@
+package http
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/zs/wa-team-chat/backend/internal/repository"
+	"github.com/zs/wa-team-chat/backend/internal/usecase"
+)
+
+// ChatHandler menangani endpoint /api/contacts/* untuk read-only inbox.
+type ChatHandler struct {
+	uc *usecase.ChatUseCase
+}
+
+func NewChatHandler(uc *usecase.ChatUseCase) *ChatHandler {
+	return &ChatHandler{uc: uc}
+}
+
+// ListContacts: GET /api/contacts?limit=50&offset=0
+func (h *ChatHandler) ListContacts(w http.ResponseWriter, r *http.Request) {
+	limit, offset := paginationFromQuery(r)
+	items, total, err := h.uc.ListContacts(r.Context(), limit, offset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{
+		"items":  items,
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
+	})
+}
+
+// ListMessages: GET /api/contacts/{id}/messages?limit=50&offset=0
+func (h *ChatHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
+	idStr := chi.URLParam(r, "id")
+	cid, err := uuid.Parse(idStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+
+	if _, err := h.uc.GetContact(r.Context(), cid); err != nil {
+		if errors.Is(err, repository.ErrContactNotFound) {
+			writeError(w, http.StatusNotFound, "contact not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	limit, offset := paginationFromQuery(r)
+	items, err := h.uc.ListMessages(r.Context(), cid, limit, offset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{
+		"items":  items,
+		"limit":  limit,
+		"offset": offset,
+	})
+}
+
+// MarkRead: POST /api/messages/{id}/read
+// Menandai message sudah dibaca oleh agen yang sedang login.
+func (h *ChatHandler) MarkRead(w http.ResponseWriter, r *http.Request) {
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+
+	idStr := chi.URLParam(r, "id")
+	mid, err := uuid.Parse(idStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid message id")
+		return
+	}
+
+	if err := h.uc.MarkAsRead(r.Context(), mid, claims.UserID); err != nil {
+		if errors.Is(err, repository.ErrMessageNotFound) {
+			writeError(w, http.StatusNotFound, "message not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]string{"message": "marked as read"})
+}
+
+// paginationFromQuery membaca limit & offset dari query string. Default limit=50.
+func paginationFromQuery(r *http.Request) (int, int) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
