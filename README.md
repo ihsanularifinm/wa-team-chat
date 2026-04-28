@@ -23,29 +23,29 @@ indikator "Dibalas oleh", dan typing indicator realtime.
 
 ## Quick Start (Dev Workflow)
 
-### 1. Database (sekali setup)
+### 1. Database — Docker Compose
 
-```powershell
-docker run -d `
-  --name wa-team-chat-postgres `
-  -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres `
-  -e POSTGRES_DB=whatsapp_gateway `
-  -p 5436:5432 `
-  -v wa-team-chat-pgdata:/var/lib/postgresql/data `
-  --restart=unless-stopped postgres:16-alpine
+```bash
+cp .env.example .env
+# Default POSTGRES_PORT=5432. Override jika port 5432 sudah dipakai:
+# (di .env)  POSTGRES_PORT=5436
+
+docker compose up -d
+docker compose ps           # cek status "healthy"
 ```
 
-### 2. Backend (live reload)
+### 2. Backend (live reload via `air`)
 
 ```bash
 cd backend
-cp .env.example .env       # edit JWT_SECRET
+cp .env.example .env
+# Sesuaikan DATABASE_URL port dengan POSTGRES_PORT di root .env.
 go mod tidy
 go install github.com/air-verse/air@latest   # sekali saja
-air                                            # tiap dev
+air
 ```
 
-### 3. Frontend (dibuat di Task 4)
+### 3. Frontend (Task 4)
 
 ```bash
 cd frontend
@@ -53,4 +53,4 @@ npm install
 npm run dev
 ```
 
-Detail lengkap backend: [`backend/README.md`](./backend/README.md).
+Detail backend: [`backend/README.md`](./backend/README.md).

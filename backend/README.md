@@ -27,30 +27,22 @@ backend/
 
 ## Persiapan
 
-### 1. PostgreSQL via Docker
+### 1. PostgreSQL
 
-Database container dijalankan terpisah (host port `5436` agar tidak konflik
-dengan project lain yang pakai port 5432–5435):
+Jalankan dari **root project** (`wa-team-chat/`):
 
-```powershell
-docker run -d `
-  --name wa-team-chat-postgres `
-  -e POSTGRES_USER=postgres `
-  -e POSTGRES_PASSWORD=postgres `
-  -e POSTGRES_DB=whatsapp_gateway `
-  -p 5436:5432 `
-  -v wa-team-chat-pgdata:/var/lib/postgresql/data `
-  --restart=unless-stopped `
-  postgres:16-alpine
+```bash
+docker compose up -d
 ```
 
-Verifikasi: `docker exec wa-team-chat-postgres pg_isready -U postgres`.
+Default port 5432. Kalau bentrok, edit `POSTGRES_PORT` di root `.env`
+(misal `5436`) lalu sesuaikan `DATABASE_URL` di sini.
 
 ### 2. Konfigurasi `.env`
 
 ```bash
 cp .env.example .env
-# edit JWT_SECRET (minimal 32 karakter random)
+# edit JWT_SECRET dan port DATABASE_URL kalau perlu
 ```
 
 ### 3. Install dependency
@@ -62,14 +54,11 @@ go mod tidy
 ### 4. Jalankan server (live reload via `air`)
 
 ```bash
-# Install sekali:
-go install github.com/air-verse/air@latest
-
-# Jalankan dari folder backend/
+go install github.com/air-verse/air@latest   # sekali saja
 air
 ```
 
-Atau tanpa live reload:
+Tanpa live reload:
 
 ```bash
 go run ./cmd/server
