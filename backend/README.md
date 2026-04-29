@@ -93,6 +93,24 @@ Pertama kali running:
 | POST   | `/api/messages/{id}/read`      |     JWT     | Tandai sudah dibaca oleh agen yang login                     |
 | GET    | `/api/media/{date}/{file}`     |     JWT     | Akses file media (image/audio/video/doc)                     |
 
+### Task 3 — Realtime + Send Reply
+
+| Method | Path                          |        Auth         | Deskripsi                                          |
+| ------ | ----------------------------- | :-----------------: | -------------------------------------------------- |
+| GET    | `/api/ws?token=<jwt>`         | JWT via query param | Upgrade ke WebSocket, subscribe ke event broadcast |
+| POST   | `/api/contacts/{id}/messages` |         JWT         | Kirim text reply ke contact (body `{"text":""}`)   |
+
+**WebSocket events** (server → client, format `{"type":"...","data":{...}}`):
+
+| Event             | Payload                                            |
+| ----------------- | -------------------------------------------------- |
+| `qr`              | `{qr, qr_png}` saat ada QR baru                    |
+| `wa_connected`    | Snapshot `Status` saat sukses login                |
+| `wa_disconnected` | (no data) saat koneksi terputus                    |
+| `wa_logged_out`   | (no data) saat session di-clear                    |
+| `message_in`      | `{message, contact}` pesan masuk dari klien        |
+| `message_out`     | `{message, contact}` reply terkirim oleh agen lain |
+
 ### Contoh Request
 
 **Login:**
