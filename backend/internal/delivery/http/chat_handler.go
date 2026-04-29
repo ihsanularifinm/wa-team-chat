@@ -106,6 +106,70 @@ func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, msg)
 }
 
+// Typing: POST /api/contacts/{id}/typing
+// Body: {"composing": true|false}
+// Memberitahukan kontak bahwa agent sedang/berhenti mengetik. Sekaligus
+// subscribe ke presence updates kontak (best-effort).
+func (h *ChatHandler) Typing(w http.ResponseWriter, r *http.Request) {
+	if _, ok := ClaimsFromContext(r.Context()); !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+
+	idStr := chi.URLParam(r, "id")
+	cid, err := uuid.Parse(idStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+
+	var body struct {
+		Composing bool `json:"composing"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	if err := h.uc.SendTyping(r.Context(), cid, body.Composing); err != nil {
+		if errors.Is(err, repository.ErrContactNotFound) {
+			writeError(w, http.StatusNotFound, "contact not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]bool{"composing": body.Composing})
+}
+
+// MarkContactRead: POST /api/contacts/{id}/read-all
+// Tandai SEMUA pesan incoming dari contact ini sebagai sudah dibaca oleh agen
+// yang sedang login. Idempotent: pesan yang sudah dibaca tidak duplikasi.
+func (h *ChatHandler) MarkContactRead(w http.ResponseWriter, r *http.Request) {
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+
+	idStr := chi.URLParam(r, "id")
+	cid, err := uuid.Parse(idStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+
+	ids, err := h.uc.MarkContactAsRead(r.Context(), cid, claims.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{
+		"marked_count": len(ids),
+		"message_ids":  ids,
+	})
+}
+
 // MarkRead: POST /api/messages/{id}/read
 // Menandai message sudah dibaca oleh agen yang sedang login.
 func (h *ChatHandler) MarkRead(w http.ResponseWriter, r *http.Request) {

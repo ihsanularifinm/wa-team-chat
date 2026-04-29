@@ -24,6 +24,8 @@ type EventHandler interface {
 	OnHistorySync(ctx context.Context, evt *events.HistorySync)
 	OnConnected()
 	OnLoggedOut()
+	OnChatPresence(ctx context.Context, evt *events.ChatPresence)
+	OnPresence(ctx context.Context, evt *events.Presence)
 }
 
 // Manager adalah singleton untuk satu akun WhatsApp aktif.
@@ -172,6 +174,10 @@ func (m *Manager) dispatch(rawEvt interface{}) {
 		m.handler.OnMessage(ctx, evt)
 	case *events.HistorySync:
 		m.handler.OnHistorySync(ctx, evt)
+	case *events.ChatPresence:
+		m.handler.OnChatPresence(ctx, evt)
+	case *events.Presence:
+		m.handler.OnPresence(ctx, evt)
 	}
 }
 
@@ -267,4 +273,41 @@ func (m *Manager) SendText(ctx context.Context, jidStr, text string) (string, ti
 		return "", time.Time{}, fmt.Errorf("send message: %w", err)
 	}
 	return resp.ID, resp.Timestamp, nil
+}
+
+// SendTyping mengirim chat presence (typing/paused) ke kontak. Dipanggil saat
+// agen sedang mengetik di UI; WhatsApp akan menampilkan "typing..." di sisi
+// klien.
+func (m *Manager) SendTyping(ctx context.Context, jidStr string, composing bool) error {
+	m.mu.RLock()
+	c := m.client
+	m.mu.RUnlock()
+	if c == nil || !c.IsConnected() {
+		return errors.New("whatsapp tidak terhubung")
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("parse jid: %w", err)
+	}
+	state := types.ChatPresencePaused
+	if composing {
+		state = types.ChatPresenceComposing
+	}
+	return c.SendChatPresence(ctx, jid, state, types.ChatPresenceMediaText)
+}
+
+// SubscribePresence subscribe ke presence updates kontak (online/offline + last seen).
+// WhatsApp tidak push presence kontak by default; harus subscribe per JID.
+func (m *Manager) SubscribePresence(ctx context.Context, jidStr string) error {
+	m.mu.RLock()
+	c := m.client
+	m.mu.RUnlock()
+	if c == nil || !c.IsConnected() {
+		return errors.New("whatsapp tidak terhubung")
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("parse jid: %w", err)
+	}
+	return c.SubscribePresence(ctx, jid)
 }

@@ -9,6 +9,10 @@ const (
 	EventMessageIn      = "message_in"      // pesan dari klien (incoming)
 	EventMessageOut     = "message_out"     // pesan dari agen (outgoing)
 	EventContactUpdate  = "contact_updated" // contact baru / berubah
+	EventHistorySynced  = "history_synced"  // batch history dari HP selesai diimport
+	EventReadReceipt    = "read_receipt"    // agen membaca pesan(s) dari satu contact
+	EventChatPresence   = "chat_presence"   // kontak sedang typing/paused
+	EventPresence       = "presence"        // kontak online/offline (last seen)
 )
 
 // Event adalah envelope untuk semua broadcast WebSocket.

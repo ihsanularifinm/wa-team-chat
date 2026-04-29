@@ -61,6 +61,42 @@ func (u *ChatUseCase) MarkAsRead(ctx context.Context, messageID, agentID uuid.UU
 	return u.messages.MarkRead(ctx, messageID, agentID)
 }
 
+// MarkContactAsRead menandai SEMUA pesan incoming dari contact yang belum dibaca
+// agent ini sebagai sudah dibaca. Cocok dipanggil saat agent membuka thread.
+// Setelah update, broadcast event "read_receipt" agar agent lain refresh badge.
+func (u *ChatUseCase) MarkContactAsRead(ctx context.Context, contactID, agentID uuid.UUID) ([]uuid.UUID, error) {
+	ids, err := u.messages.MarkContactRead(ctx, contactID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) > 0 {
+		u.notifier.Notify("read_receipt", map[string]any{
+			"contact_id":  contactID,
+			"agent_id":    agentID,
+			"message_ids": ids,
+		})
+	}
+	return ids, nil
+}
+
+// SendTyping mengirim chat presence (typing/paused) ke kontak. Sekaligus
+// subscribe ke presence updates kontak (online/offline) sebagai side-effect.
+func (u *ChatUseCase) SendTyping(ctx context.Context, contactID uuid.UUID, composing bool) error {
+	if u.wa == nil {
+		return errors.New("whatsapp manager belum di-inject")
+	}
+	contact, err := u.contacts.FindByID(ctx, contactID)
+	if err != nil {
+		return err
+	}
+	if err := u.wa.SendTyping(ctx, contact.JID, composing); err != nil {
+		return err
+	}
+	// Best-effort subscribe untuk dapat presence updates dari kontak ini.
+	_ = u.wa.SubscribePresence(ctx, contact.JID)
+	return nil
+}
+
 // SendText mengirim pesan teks ke kontak tertentu atas nama agen yang sedang login.
 //
 // Flow:
@@ -98,7 +134,7 @@ func (u *ChatUseCase) SendText(ctx context.Context, agentID, contactID uuid.UUID
 		Timestamp:   ts,
 	}
 
-	if err := u.messages.Insert(ctx, msg); err != nil {
+	if _, err := u.messages.Insert(ctx, msg); err != nil {
 		return nil, err
 	}
 
