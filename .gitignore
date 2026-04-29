@@ -27,7 +27,12 @@ backend/tmp/
 *.db
 *.db-shm
 *.db-wal
+backend/session/
 session/
+
+# ===== Media uploads (incoming WA) =====
+backend/uploads/
+uploads/
 
 # ===== OS =====
 .DS_Store

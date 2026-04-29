@@ -25,3 +25,6 @@ coverage.out
 *.db-shm
 *.db-wal
 session/
+
+# Media uploads (incoming WA messages)
+uploads/

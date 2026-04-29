@@ -1,7 +1,8 @@
 # wa-team-chat — Backend (Go)
 
 Backend Golang untuk **Shared Inbox WhatsApp** dengan dukungan multi-agen.
-Stack: Go 1.22+, PostgreSQL (`pgx/v5`), `chi` router, `golang-jwt/v5`, `bcrypt`.
+
+Stack: Go 1.22+, PostgreSQL (`pgx/v5`), `whatsmeow`, `chi` router, `golang-jwt/v5`, `bcrypt`.
 
 ## Struktur Folder (Clean Architecture)
 
@@ -69,13 +70,28 @@ Pertama kali running:
 - Skema dimigrasi otomatis (`schema_migrations` mencatat versi).
 - Akun admin awal otomatis dibuat dari `SEED_ADMIN_*` di `.env`.
 
-## Endpoint Task 1
+## Endpoint API
+
+### Task 1 — Auth
 
 | Method | Path              | Auth | Deskripsi              |
 | ------ | ----------------- | :--: | ---------------------- |
 | GET    | `/healthz`        |  -   | Liveness check         |
 | POST   | `/api/auth/login` |  -   | Login agen, return JWT |
 | GET    | `/api/auth/me`    | JWT  | Profil agen yang login |
+
+### Task 2 — WhatsApp & Inbox
+
+| Method | Path                           |    Auth     | Deskripsi                                                    |
+| ------ | ------------------------------ | :---------: | ------------------------------------------------------------ |
+| POST   | `/api/whatsapp/connect`        | JWT + admin | Mulai/reconnect session whatsmeow                            |
+| GET    | `/api/whatsapp/qr`             | JWT + admin | Ambil QR string + PNG (data URI)                             |
+| GET    | `/api/whatsapp/status`         |     JWT     | State koneksi (`disconnected`/`qr`/`connecting`/`connected`) |
+| POST   | `/api/whatsapp/logout`         | JWT + admin | Clear session (perlu scan QR ulang)                          |
+| GET    | `/api/contacts?limit=&offset=` |     JWT     | List contact (paginated)                                     |
+| GET    | `/api/contacts/{id}/messages`  |     JWT     | List message dari contact                                    |
+| POST   | `/api/messages/{id}/read`      |     JWT     | Tandai sudah dibaca oleh agen yang login                     |
+| GET    | `/api/media/{date}/{file}`     |     JWT     | Akses file media (image/audio/video/doc)                     |
 
 ### Contoh Request
 
