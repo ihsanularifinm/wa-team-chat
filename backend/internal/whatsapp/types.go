@@ -22,3 +22,15 @@ type Status struct {
 	QR          string    `json:"qr,omitempty"`     // raw QR string (server-generated)
 	LastEventAt time.Time `json:"last_event_at"`
 }
+
+// Notifier adalah interface kecil untuk emit event ke subscriber (mis. WebSocket hub).
+// Manager & MessageHandler memakai ini agar tidak import package ws langsung
+// (decoupled — package ws import package whatsapp, bukan sebaliknya).
+type Notifier interface {
+	Notify(eventType string, data interface{})
+}
+
+// noopNotifier dipakai default kalau belum di-SetNotifier.
+type noopNotifier struct{}
+
+func (noopNotifier) Notify(string, interface{}) {}

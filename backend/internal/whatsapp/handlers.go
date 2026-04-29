@@ -21,6 +21,7 @@ type MessageHandler struct {
 	contacts repository.ContactRepository
 	messages repository.MessageRepository
 	media    *MediaDownloader
+	notifier Notifier
 
 	// clientFn allows lazy resolution of the underlying whatsmeow client
 	// (Manager owns it; circular reference avoided this way).
@@ -38,8 +39,18 @@ func NewMessageHandler(
 		contacts: contacts,
 		messages: messages,
 		media:    media,
+		notifier: noopNotifier{},
 		clientFn: clientFn,
 	}
+}
+
+// SetNotifier menyuntikkan publisher event (mis. WebSocket hub).
+func (h *MessageHandler) SetNotifier(n Notifier) {
+	if n == nil {
+		h.notifier = noopNotifier{}
+		return
+	}
+	h.notifier = n
 }
 
 func (h *MessageHandler) OnConnected() {
@@ -153,6 +164,12 @@ func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 		return
 	}
 	log.Printf("[whatsapp] saved msg id=%s type=%s from=%s", msg.ID, msg.MessageType, jid)
+
+	// Broadcast ke WS subscriber (frontend agent yang lagi online).
+	h.notifier.Notify("message_in", map[string]any{
+		"message": msg,
+		"contact": contact,
+	})
 }
 
 // tryDownload best-effort — error tidak menggagalkan insert message (text/caption tetap tersimpan).

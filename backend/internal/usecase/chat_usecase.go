@@ -2,24 +2,44 @@ package usecase
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/zs/wa-team-chat/backend/internal/domain"
 	"github.com/zs/wa-team-chat/backend/internal/repository"
+	"github.com/zs/wa-team-chat/backend/internal/whatsapp"
 )
 
-// ChatUseCase menangani read-only operasi terhadap inbox shared (Task 2).
-// Reply / send message akan ditambahkan di Task 3.
+// ChatUseCase menangani operasi terhadap inbox shared:
+// - read: list contacts + messages
+// - write: send text reply (kirim via whatsmeow + simpan ke DB + broadcast WS)
 type ChatUseCase struct {
 	contacts repository.ContactRepository
 	messages repository.MessageRepository
+	wa       *whatsapp.Manager
+	notifier whatsapp.Notifier
 }
 
 // NewChatUseCase membuat instance baru.
-func NewChatUseCase(c repository.ContactRepository, m repository.MessageRepository) *ChatUseCase {
-	return &ChatUseCase{contacts: c, messages: m}
+// wa & notifier boleh nil saat write tidak diperlukan (mis. unit test read-only).
+func NewChatUseCase(
+	c repository.ContactRepository,
+	m repository.MessageRepository,
+	wa *whatsapp.Manager,
+	notifier whatsapp.Notifier,
+) *ChatUseCase {
+	if notifier == nil {
+		notifier = noopNotifier{}
+	}
+	return &ChatUseCase{contacts: c, messages: m, wa: wa, notifier: notifier}
 }
+
+// noopNotifier dipakai default kalau caller tidak pass notifier.
+type noopNotifier struct{}
+
+func (noopNotifier) Notify(string, interface{}) {}
 
 // ListContacts mengembalikan paginated contacts (urut last_seen).
 func (u *ChatUseCase) ListContacts(ctx context.Context, limit, offset int) ([]*domain.Contact, int, error) {
@@ -39,4 +59,60 @@ func (u *ChatUseCase) ListMessages(ctx context.Context, contactID uuid.UUID, lim
 // MarkAsRead menandai bahwa agen tertentu sudah membaca pesan ini.
 func (u *ChatUseCase) MarkAsRead(ctx context.Context, messageID, agentID uuid.UUID) error {
 	return u.messages.MarkRead(ctx, messageID, agentID)
+}
+
+// SendText mengirim pesan teks ke kontak tertentu atas nama agen yang sedang login.
+//
+// Flow:
+//  1. Lookup contact (cek ada + ambil JID)
+//  2. Kirim via whatsmeow (Manager.SendText)
+//  3. Simpan pesan ke DB sebagai is_from_me=true, sender_id=agentID
+//  4. Broadcast "message_out" via notifier
+func (u *ChatUseCase) SendText(ctx context.Context, agentID, contactID uuid.UUID, text string) (*domain.Message, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, errors.New("text wajib diisi")
+	}
+	if u.wa == nil {
+		return nil, errors.New("whatsapp manager belum di-inject")
+	}
+
+	contact, err := u.contacts.FindByID(ctx, contactID)
+	if err != nil {
+		return nil, err
+	}
+
+	waID, ts, err := u.wa.SendText(ctx, contact.JID, text)
+	if err != nil {
+		return nil, err
+	}
+
+	msg := &domain.Message{
+		ContactID:   contact.ID,
+		WAMessageID: ptrString(waID),
+		SenderID:    &agentID,
+		IsFromMe:    true,
+		MessageType: domain.MsgTypeText,
+		Content:     &text,
+		ReadBy:      []string{agentID.String()}, // agen pengirim otomatis sudah "baca"
+		Timestamp:   ts,
+	}
+
+	if err := u.messages.Insert(ctx, msg); err != nil {
+		return nil, err
+	}
+
+	u.notifier.Notify("message_out", map[string]any{
+		"message": msg,
+		"contact": contact,
+	})
+
+	return msg, nil
+}
+
+func ptrString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }

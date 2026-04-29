@@ -17,6 +17,7 @@ type RouterDeps struct {
 	WhatsAppHandler *WhatsAppHandler
 	ChatHandler     *ChatHandler
 	MediaHandler    *MediaHandler
+	WSHandler       *WSHandler
 	JWTManager      *jwt.Manager
 	CORSOrigins     []string
 }
@@ -58,7 +59,11 @@ func NewRouter(deps RouterDeps) http.Handler {
 			})
 		})
 
-		// Semua route di bawah perlu JWT.
+		// WebSocket: auth via query param `?token=<jwt>` (browser tidak support custom header).
+		// JWTAuth middleware tidak dipasang di sini — token divalidasi di dalam handler.
+		api.Get("/ws", deps.WSHandler.Upgrade)
+
+		// Semua route di bawah perlu JWT (Authorization: Bearer <token>).
 		api.Group(func(p chi.Router) {
 			p.Use(JWTAuth(deps.JWTManager))
 
@@ -79,6 +84,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 			// ----- Inbox (contact + messages) -----
 			p.Get("/contacts", deps.ChatHandler.ListContacts)
 			p.Get("/contacts/{id}/messages", deps.ChatHandler.ListMessages)
+			p.Post("/contacts/{id}/messages", deps.ChatHandler.SendMessage)
 			p.Post("/messages/{id}/read", deps.ChatHandler.MarkRead)
 
 			// ----- Media file (auth required) -----

@@ -20,6 +20,7 @@ import (
 	"github.com/zs/wa-team-chat/backend/internal/repository"
 	"github.com/zs/wa-team-chat/backend/internal/usecase"
 	"github.com/zs/wa-team-chat/backend/internal/whatsapp"
+	"github.com/zs/wa-team-chat/backend/internal/ws"
 	"github.com/zs/wa-team-chat/backend/pkg/jwt"
 )
 
@@ -83,11 +84,16 @@ func main() {
 	waHandler := whatsapp.NewMessageHandler(contactRepo, messageRepo, media, clientFn)
 	waManager = whatsapp.NewManager(waContainer, waHandler, waLogger)
 
-	// 6. Chat & WhatsApp use cases
-	chatUC := usecase.NewChatUseCase(contactRepo, messageRepo)
+	// 6. WebSocket hub + inject sebagai Notifier ke whatsapp components.
+	hub := ws.NewHub()
+	waManager.SetNotifier(hub)
+	waHandler.SetNotifier(hub)
+
+	// 7. Use cases (chat butuh wa manager + hub untuk send + broadcast)
+	chatUC := usecase.NewChatUseCase(contactRepo, messageRepo, waManager, hub)
 	whatsappUC := usecase.NewWhatsAppUseCase(waManager)
 
-	// 7. HTTP handlers
+	// 8. HTTP handlers
 	mediaHandler, err := httpDelivery.NewMediaHandler(cfg.UploadsDir)
 	if err != nil {
 		log.Fatalf("media handler: %v", err)
@@ -98,6 +104,7 @@ func main() {
 		WhatsAppHandler: httpDelivery.NewWhatsAppHandler(whatsappUC),
 		ChatHandler:     httpDelivery.NewChatHandler(chatUC),
 		MediaHandler:    mediaHandler,
+		WSHandler:       httpDelivery.NewWSHandler(hub, jwtMgr, cfg.CORSOrigins),
 		JWTManager:      jwtMgr,
 		CORSOrigins:     cfg.CORSOrigins,
 	})

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -66,6 +67,43 @@ func (h *ChatHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		"limit":  limit,
 		"offset": offset,
 	})
+}
+
+// SendMessage: POST /api/contacts/{id}/messages
+// Body: {"text": "halo"} — Task 3 hanya support text. Media reply dibuka di Task 4+.
+// Pesan dikirim via whatsmeow lalu disimpan ke DB sebagai outgoing.
+func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+
+	idStr := chi.URLParam(r, "id")
+	cid, err := uuid.Parse(idStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	msg, err := h.uc.SendText(r.Context(), claims.UserID, cid, body.Text)
+	if err != nil {
+		if errors.Is(err, repository.ErrContactNotFound) {
+			writeError(w, http.StatusNotFound, "contact not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, msg)
 }
 
 // MarkRead: POST /api/messages/{id}/read

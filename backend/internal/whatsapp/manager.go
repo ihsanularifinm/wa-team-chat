@@ -9,9 +9,12 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
+	"google.golang.org/protobuf/proto"
 )
 
 // EventHandler dipanggil oleh Manager saat ada event whatsmeow yang relevan.
@@ -34,12 +37,13 @@ type Manager struct {
 	container *sqlstore.Container
 	handler   EventHandler
 	logger    waLog.Logger
+	notifier  Notifier
 
-	mu       sync.RWMutex
-	client   *whatsmeow.Client
-	qrText   string
-	state    State
-	lastEvt  time.Time
+	mu      sync.RWMutex
+	client  *whatsmeow.Client
+	qrText  string
+	state   State
+	lastEvt time.Time
 }
 
 // NewManager membuat Manager baru. Belum melakukan koneksi apapun sampai Connect() dipanggil.
@@ -48,9 +52,30 @@ func NewManager(container *sqlstore.Container, handler EventHandler, logger waLo
 		container: container,
 		handler:   handler,
 		logger:    logger,
+		notifier:  noopNotifier{},
 		state:     StateDisconnected,
 		lastEvt:   time.Now(),
 	}
+}
+
+// SetNotifier menyuntikkan publisher event (mis. WebSocket hub) setelah Manager dibuat.
+// Aman dipanggil dengan nil (akan di-fallback ke noop).
+func (m *Manager) SetNotifier(n Notifier) {
+	m.mu.Lock()
+	if n == nil {
+		m.notifier = noopNotifier{}
+	} else {
+		m.notifier = n
+	}
+	m.mu.Unlock()
+}
+
+// notify membaca notifier dengan lock-protect (Notifier bisa diganti runtime).
+func (m *Manager) notify(eventType string, data interface{}) {
+	m.mu.RLock()
+	n := m.notifier
+	m.mu.RUnlock()
+	n.Notify(eventType, data)
 }
 
 // Connect memastikan client jalan. Idempotent: aman dipanggil berulang.
@@ -107,6 +132,12 @@ func (m *Manager) listenQR(ch <-chan whatsmeow.QRChannelItem) {
 			m.lastEvt = time.Now()
 			m.mu.Unlock()
 			log.Printf("[whatsapp] new QR (len=%d)", len(evt.Code))
+
+			png, _ := EncodeQRToDataURI(evt.Code)
+			m.notify("qr", map[string]string{
+				"qr":     evt.Code,
+				"qr_png": png,
+			})
 		case "success":
 			m.mu.Lock()
 			m.qrText = ""
@@ -129,11 +160,14 @@ func (m *Manager) dispatch(rawEvt interface{}) {
 	case *events.Connected:
 		m.setState(StateConnected)
 		m.handler.OnConnected()
+		m.notify("wa_connected", m.Status())
 	case *events.LoggedOut:
 		m.setState(StateLoggedOut)
 		m.handler.OnLoggedOut()
+		m.notify("wa_logged_out", nil)
 	case *events.Disconnected:
 		m.setState(StateDisconnected)
+		m.notify("wa_disconnected", nil)
 	case *events.Message:
 		m.handler.OnMessage(ctx, evt)
 	case *events.HistorySync:
@@ -204,4 +238,33 @@ func (m *Manager) setState(s State) {
 	m.state = s
 	m.lastEvt = time.Now()
 	m.mu.Unlock()
+}
+
+// SendText mengirim pesan teks ke JID tujuan. Mengembalikan ID pesan & timestamp
+// yang diberikan server WhatsApp — dipakai caller untuk simpan ke DB.
+func (m *Manager) SendText(ctx context.Context, jidStr, text string) (string, time.Time, error) {
+	m.mu.RLock()
+	c := m.client
+	m.mu.RUnlock()
+	if c == nil {
+		return "", time.Time{}, errors.New("whatsapp belum connect")
+	}
+	if !c.IsConnected() {
+		return "", time.Time{}, errors.New("whatsapp tidak terhubung (state != connected)")
+	}
+
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("parse jid: %w", err)
+	}
+
+	msg := &waE2E.Message{
+		Conversation: proto.String(text),
+	}
+
+	resp, err := c.SendMessage(ctx, jid, msg)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("send message: %w", err)
+	}
+	return resp.ID, resp.Timestamp, nil
 }
