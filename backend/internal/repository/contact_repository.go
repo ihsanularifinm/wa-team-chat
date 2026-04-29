@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,6 +22,11 @@ type ContactRepository interface {
 	FindByID(ctx context.Context, id uuid.UUID) (*domain.Contact, error)
 	FindByJID(ctx context.Context, jid string) (*domain.Contact, error)
 	List(ctx context.Context, limit, offset int) ([]*domain.Contact, int, error)
+	// UpdateAvatar set avatar_url. Pakai pointer agar bisa set ke NULL bila perlu.
+	UpdateAvatar(ctx context.Context, id uuid.UUID, url *string) error
+	// UpdateLastSeen update last_seen_at; dipanggil saat presence/contact event
+	// dari WhatsApp menandakan user aktif.
+	UpdateLastSeen(ctx context.Context, jid string, t time.Time) error
 }
 
 type contactRepo struct {
@@ -66,6 +72,35 @@ func (r *contactRepo) Upsert(ctx context.Context, c *domain.Contact) (*domain.Co
 		return nil, fmt.Errorf("upsert contact: %w", err)
 	}
 	return &out, nil
+}
+
+// UpdateAvatar mengganti avatar_url contact (hanya kolom itu).
+func (r *contactRepo) UpdateAvatar(ctx context.Context, id uuid.UUID, url *string) error {
+	const q = `UPDATE contacts SET avatar_url = $2, updated_at = NOW() WHERE id = $1`
+	ct, err := r.pool.Exec(ctx, q, id, url)
+	if err != nil {
+		return fmt.Errorf("update avatar: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrContactNotFound
+	}
+	return nil
+}
+
+// UpdateLastSeen update last_seen_at by JID. Hanya mengupdate kalau t > existing
+// (anti-downgrade) supaya event presence "unavailable" yang kadang bawa
+// timestamp lama tidak menggeser nilai yang lebih baru.
+func (r *contactRepo) UpdateLastSeen(ctx context.Context, jid string, t time.Time) error {
+	const q = `
+		UPDATE contacts
+		SET last_seen_at = $2, updated_at = NOW()
+		WHERE jid = $1
+		  AND (last_seen_at IS NULL OR last_seen_at < $2)`
+	_, err := r.pool.Exec(ctx, q, jid, t)
+	if err != nil {
+		return fmt.Errorf("update last seen: %w", err)
+	}
+	return nil
 }
 
 func (r *contactRepo) FindByID(ctx context.Context, id uuid.UUID) (*domain.Contact, error) {

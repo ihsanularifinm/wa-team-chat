@@ -3,7 +3,9 @@ package whatsapp
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
+	"net/http"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -16,6 +18,12 @@ import (
 	"github.com/zs/wa-team-chat/backend/internal/domain"
 	"github.com/zs/wa-team-chat/backend/internal/repository"
 )
+
+// avatarFetchTimeout membatasi durasi total fetch avatar (network roundtrip ke
+// server WhatsApp + HTTP download). Tidak boleh terlalu pendek karena server
+// signal sometimes lambat; juga tidak boleh terlalu panjang agar goroutine
+// tidak menumpuk saat banyak contact baru sekaligus.
+const avatarFetchTimeout = 20 * time.Second
 
 // MessageHandler implements EventHandler — meng-persist event WhatsApp ke DB.
 //
@@ -32,6 +40,15 @@ type MessageHandler struct {
 	// clientFn allows lazy resolution of the underlying whatsmeow client
 	// (Manager owns it; circular reference avoided this way).
 	clientFn func() *whatsmeow.Client
+
+	// avatarFn dipanggil untuk resolve URL profile picture kontak.
+	// Diisi oleh Manager.SetAvatarFn (lihat manager.go) saat wiring.
+	avatarFn func(ctx context.Context, jid string) (string, error)
+}
+
+// SetAvatarFn menyuntikkan resolver avatar URL (Manager.GetAvatarURL).
+func (h *MessageHandler) SetAvatarFn(fn func(ctx context.Context, jid string) (string, error)) {
+	h.avatarFn = fn
 }
 
 // NewMessageHandler membuat handler. clientFn dipanggil saat butuh download media.
@@ -82,18 +99,33 @@ func (h *MessageHandler) OnChatPresence(_ context.Context, evt *events.ChatPrese
 
 // OnPresence dipanggil saat kontak online/offline. Hanya datang setelah
 // SubscribePresence(jid) dipanggil sebelumnya.
-func (h *MessageHandler) OnPresence(_ context.Context, evt *events.Presence) {
+func (h *MessageHandler) OnPresence(ctx context.Context, evt *events.Presence) {
 	if evt == nil {
 		return
 	}
+	jid := evt.From.ToNonAD().String()
 	data := map[string]any{
-		"jid":         evt.From.ToNonAD().String(),
+		"jid":         jid,
 		"unavailable": evt.Unavailable,
 	}
 	if !evt.LastSeen.IsZero() {
 		data["last_seen"] = evt.LastSeen
 	}
 	h.notifier.Notify("presence", data)
+
+	// Update DB: kontak available => set last_seen=NOW; offline + LastSeen ada
+	// => pakai LastSeen dari event. Anti-downgrade ditangani repository.
+	var t time.Time
+	if !evt.Unavailable {
+		t = time.Now().UTC()
+	} else if !evt.LastSeen.IsZero() {
+		t = evt.LastSeen
+	}
+	if !t.IsZero() {
+		if err := h.contacts.UpdateLastSeen(ctx, jid, t); err != nil {
+			log.Printf("[whatsapp] update last_seen (%s): %v", jid, err)
+		}
+	}
 }
 
 // OnHistorySync mengimport batch pesan historis dari HP saat pairing pertama atau
@@ -251,16 +283,23 @@ func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 		phone = strPtr(sender.User)
 	}
 
+	ts := evt.Info.Timestamp
 	contact, err := h.contacts.Upsert(ctx, &domain.Contact{
-		JID:      contactJID,
-		IsGroup:  isGroup,
-		Phone:    phone,
-		Name:     name,
-		PushName: strPtr(pushName),
+		JID:        contactJID,
+		IsGroup:    isGroup,
+		Phone:      phone,
+		Name:       name,
+		PushName:   strPtr(pushName),
+		LastSeenAt: &ts,
 	})
 	if err != nil {
 		log.Printf("[whatsapp] upsert contact (%s) failed: %v", contactJID, err)
 		return
+	}
+
+	// Trigger fetch avatar async untuk contact baru (avatar_url masih NULL).
+	if contact.AvatarURL == nil {
+		go h.fetchAvatarAsync(contact.ID, contact.JID)
 	}
 
 	msg := buildDomainMessage(contact.ID, evt.Info.ID, false, evt.Info.Timestamp, evt.Message)
@@ -458,6 +497,68 @@ func buildDomainMessage(contactID uuid.UUID, msgID string, isFromMe bool, ts tim
 		return nil
 	}
 	return msg
+}
+
+// fetchAvatarAsync mengambil URL avatar via whatsmeow, men-download bytes lalu
+// menyimpannya ke disk dan update kolom avatar_url di DB. Best-effort:
+//   - jika tidak ada client/avatarFn/media, langsung return
+//   - error transient (jaringan, privacy) tidak fatal — sekadar di-log
+//
+// Dipanggil sebagai goroutine dari OnMessage saat contact baru pertama kali
+// muncul (avatar_url == NULL).
+func (h *MessageHandler) fetchAvatarAsync(contactID uuid.UUID, jid string) {
+	if h.avatarFn == nil || h.media == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), avatarFetchTimeout)
+	defer cancel()
+
+	url, err := h.avatarFn(ctx, jid)
+	if err != nil {
+		log.Printf("[whatsapp] avatar resolve (%s): %v", jid, err)
+		return
+	}
+	if url == "" {
+		return // kontak tanpa foto / privacy locked
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		log.Printf("[whatsapp] avatar request (%s): %v", jid, err)
+		return
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		log.Printf("[whatsapp] avatar download (%s): %v", jid, err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		log.Printf("[whatsapp] avatar download (%s): status %d", jid, resp.StatusCode)
+		return
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("[whatsapp] avatar read (%s): %v", jid, err)
+		return
+	}
+
+	mime := resp.Header.Get("Content-Type")
+	if mime == "" {
+		mime = http.DetectContentType(data)
+	}
+	idHint := "avatar_" + contactID.String()
+	publicURL, err := h.media.SaveBytes(data, mime, "image", idHint)
+	if err != nil {
+		log.Printf("[whatsapp] avatar save (%s): %v", jid, err)
+		return
+	}
+
+	if err := h.contacts.UpdateAvatar(ctx, contactID, &publicURL); err != nil {
+		log.Printf("[whatsapp] avatar update db (%s): %v", jid, err)
+		return
+	}
+	log.Printf("[whatsapp] avatar saved for %s -> %s", jid, publicURL)
 }
 
 // tryDownload best-effort — error tidak menggagalkan insert message (text/caption tetap tersimpan).

@@ -480,6 +480,36 @@ func buildOutgoingMediaMessage(kind string, resp *whatsmeow.UploadResponse, mime
 	return nil, fmt.Errorf("unsupported kind: %s", kind)
 }
 
+// GetAvatarURL mengembalikan URL HTTP profile picture kontak (full size).
+// Mengembalikan ("", nil) jika kontak tidak punya foto, atau privacy setting
+// melarang. Caller harus tahan terhadap error transient (jaringan, dll).
+func (m *Manager) GetAvatarURL(ctx context.Context, jidStr string) (string, error) {
+	m.mu.RLock()
+	c := m.client
+	m.mu.RUnlock()
+	if c == nil || !c.IsConnected() {
+		return "", errors.New("whatsapp tidak terhubung")
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return "", fmt.Errorf("parse jid: %w", err)
+	}
+	info, err := c.GetProfilePictureInfo(ctx, jid, &whatsmeow.GetProfilePictureParams{Preview: false})
+	if err != nil {
+		// ErrProfilePictureNotSet / ErrProfilePictureUnauthorized: kontak tidak
+		// expose foto. Treat sebagai non-error agar caller cukup skip.
+		if errors.Is(err, whatsmeow.ErrProfilePictureNotSet) ||
+			errors.Is(err, whatsmeow.ErrProfilePictureUnauthorized) {
+			return "", nil
+		}
+		return "", fmt.Errorf("get profile picture: %w", err)
+	}
+	if info == nil {
+		return "", nil
+	}
+	return info.URL, nil
+}
+
 // SubscribePresence subscribe ke presence updates kontak (online/offline + last seen).
 // WhatsApp tidak push presence kontak by default; harus subscribe per JID.
 func (m *Manager) SubscribePresence(ctx context.Context, jidStr string) error {

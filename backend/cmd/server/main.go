@@ -83,6 +83,7 @@ func main() {
 	}
 	waHandler := whatsapp.NewMessageHandler(contactRepo, messageRepo, media, clientFn)
 	waManager = whatsapp.NewManager(waContainer, waHandler, waLogger)
+	waHandler.SetAvatarFn(waManager.GetAvatarURL)
 
 	// 6. WebSocket hub + inject sebagai Notifier ke whatsapp components.
 	hub := ws.NewHub()
