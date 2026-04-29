@@ -105,19 +105,20 @@ Pertama kali running:
 
 **WebSocket events** (server → client, format `{"type":"...","data":{...}}`):
 
-| Event             | Payload                                                     |
-| ----------------- | ----------------------------------------------------------- |
-| `qr`              | `{qr, qr_png}` saat ada QR baru                             |
-| `wa_connected`    | Snapshot `Status` saat sukses login                         |
-| `wa_disconnected` | (no data) saat koneksi terputus                             |
-| `wa_logged_out`   | (no data) saat session di-clear                             |
-| `message_in`      | `{message, contact}` pesan masuk dari klien                 |
-| `message_out`     | `{message, contact}` reply terkirim oleh agen lain          |
-| `history_synced`  | `{type, imported, skipped}` saat batch history sync selesai |
-| `read_receipt`    | `{contact_id, agent_id, message_ids}` saat agent mark read  |
-| `chat_presence`   | `{jid, state, media}` kontak sedang `composing` / `paused`  |
-| `presence`        | `{jid, unavailable, last_seen?}` kontak online/offline      |
-| `delivery_status` | `{message_ids, status, timestamp}` ack untuk pesan outgoing |
+| Event              | Payload                                                                |
+| ------------------ | ---------------------------------------------------------------------- |
+| `qr`               | `{qr, qr_png}` saat ada QR baru                                        |
+| `wa_connected`     | Snapshot `Status` saat sukses login                                    |
+| `wa_disconnected`  | (no data) saat koneksi terputus                                        |
+| `wa_logged_out`    | (no data) saat session di-clear                                        |
+| `message_in`       | `{message, contact}` pesan masuk dari klien                            |
+| `message_out`      | `{message, contact}` reply terkirim oleh agen lain                     |
+| `history_synced`   | `{type, imported, skipped}` saat batch history sync selesai            |
+| `read_receipt`     | `{contact_id, agent_id, message_ids}` saat agent mark read             |
+| `chat_presence`    | `{jid, state, media}` kontak sedang `composing` / `paused`             |
+| `presence`         | `{jid, unavailable, last_seen?}` kontak online/offline                 |
+| `delivery_status`  | `{message_ids, status, timestamp}` ack untuk pesan outgoing            |
+| `contact_assigned` | `{contact_id, assigned_agent_id, assigned_at, by}` claim/release/admin |
 
 **Group chat support:** Backend menerima dan mengirim pesan group. Saat menerima, `messages.participant_jid` diisi dengan JID member yang mengirim. Frontend bisa menggunakan `contacts.is_group` untuk membedakan UI grup vs DM. `messages.delivery_status` (`sent` / `delivered` / `read` / `played` / `failed`) di-update otomatis lewat `events.Receipt` dari WhatsApp.
 
@@ -137,6 +138,20 @@ Pertama kali running:
 - Presence event `unavailable=true` dengan `LastSeen`: pakai timestamp event
 
 Repository menggunakan logic anti-downgrade (`WHERE last_seen_at < $2`) supaya event presence yang datang out-of-order tidak mengembalikan timestamp ke nilai lebih lama.
+
+**Agent assignment:** Setiap kontak punya `assigned_agent_id` (FK ke `users.id`, nullable). Workflow:
+
+- Inbox umum: kontak dengan `assigned_agent_id = NULL` (belum di-claim siapa-siapa)
+- Claim self: agent panggil `POST /api/contacts/:id/claim` → `assigned_agent_id = agent.id`, `assigned_at = NOW()`
+- Release: agent panggil `POST /api/contacts/:id/release` (hanya boleh kalau dia yang pegang)
+- Admin reassign: `POST /api/contacts/:id/assign` body `{agent_id: <uuid|null>}` (admin role required untuk reassign ke agent lain)
+
+Frontend bisa filter list dengan `?filter=mine|unassigned|all`. Setiap response contact membawa `unread_count_for_me` (computed: jumlah pesan incoming dengan `agent_id` belum ada di `messages.read_by[]`). Saat agent panggil `mark-as-read`, broadcast `read_receipt` membuat semua client UI auto-decrement badge.
+
+Authorization rules untuk `/assign`:
+
+- **Admin** boleh assign ke siapa saja atau unassign.
+- **Agent** hanya boleh: (a) claim self, (b) release kontak yang sedang dia pegang. Selain itu → `403 Forbidden`.
 
 ### Contoh Request
 
