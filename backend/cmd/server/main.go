@@ -90,7 +90,7 @@ func main() {
 	waHandler.SetNotifier(hub)
 
 	// 7. Use cases (chat butuh wa manager + hub untuk send + broadcast)
-	chatUC := usecase.NewChatUseCase(contactRepo, messageRepo, waManager, hub)
+	chatUC := usecase.NewChatUseCase(contactRepo, messageRepo, waManager, media, hub)
 	whatsappUC := usecase.NewWhatsAppUseCase(waManager)
 
 	// 8. HTTP handlers

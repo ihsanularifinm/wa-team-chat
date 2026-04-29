@@ -81,6 +81,61 @@ func (md *MediaDownloader) Download(
 	return publicURL, mime, nil
 }
 
+// SaveBytes menyimpan byte slice (mis. file dari multipart upload outgoing)
+// ke disk lokal dan mengembalikan public URL setelah disimpan.
+//
+// Lokasi: BaseDir/yyyy-mm-dd/{idHint}{ext}
+// Jika idHint kosong, dipakai nano-timestamp.
+func (md *MediaDownloader) SaveBytes(data []byte, mime, kind, idHint string) (string, error) {
+	if md == nil {
+		return "", fmt.Errorf("media downloader nil")
+	}
+	if len(data) == 0 {
+		return "", fmt.Errorf("empty data")
+	}
+
+	ext := extFromMime(mime, kind)
+
+	dateDir := time.Now().UTC().Format("2006-01-02")
+	dir := filepath.Join(md.BaseDir, dateDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("mkdir date dir: %w", err)
+	}
+
+	safeID := sanitizeFilename(idHint)
+	if safeID == "" {
+		safeID = fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	filename := safeID + ext
+	fullPath := filepath.Join(dir, filename)
+
+	if err := os.WriteFile(fullPath, data, 0o644); err != nil {
+		return "", fmt.Errorf("write media file: %w", err)
+	}
+
+	return md.PublicURL + "/" + dateDir + "/" + filename, nil
+}
+
+// DetectMediaKind menentukan tipe domain (image|audio|video|document) dari
+// MIME type. Mengembalikan string kosong untuk tipe yang tidak didukung.
+func DetectMediaKind(mime string) string {
+	mime = strings.ToLower(strings.TrimSpace(mime))
+	if i := strings.Index(mime, ";"); i >= 0 {
+		mime = strings.TrimSpace(mime[:i])
+	}
+	switch {
+	case strings.HasPrefix(mime, "image/"):
+		return "image"
+	case strings.HasPrefix(mime, "audio/"):
+		return "audio"
+	case strings.HasPrefix(mime, "video/"):
+		return "video"
+	case mime != "":
+		return "document"
+	}
+	return ""
+}
+
 // extFromMime memilih ekstensi yang sesuai berdasarkan MIME atau jenis pesan.
 func extFromMime(mime, kind string) string {
 	mime = strings.ToLower(strings.TrimSpace(mime))

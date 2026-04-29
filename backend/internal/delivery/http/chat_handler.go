@@ -3,6 +3,7 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -12,6 +13,9 @@ import (
 	"github.com/zs/wa-team-chat/backend/internal/repository"
 	"github.com/zs/wa-team-chat/backend/internal/usecase"
 )
+
+// MaxUploadBytes membatasi ukuran upload media dari agent (32 MiB).
+const MaxUploadBytes = 32 << 20
 
 // ChatHandler menangani endpoint /api/contacts/* untuk read-only inbox.
 type ChatHandler struct {
@@ -101,6 +105,66 @@ func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, msg)
+}
+
+// SendMedia: POST /api/contacts/{id}/media
+// multipart/form-data dengan field:
+//   - "file"    : binary file (image/audio/video/document)
+//   - "caption" : optional teks caption (image/video/document)
+//
+// MIME type ditentukan dari header file (multipart). Filename diambil dari
+// FileHeader.Filename (untuk DocumentMessage).
+func (h *ChatHandler) SendMedia(w http.ResponseWriter, r *http.Request) {
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+
+	idStr := chi.URLParam(r, "id")
+	cid, err := uuid.Parse(idStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+
+	// Batasi total body size
+	r.Body = http.MaxBytesReader(w, r.Body, MaxUploadBytes)
+	if err := r.ParseMultipartForm(MaxUploadBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "file melebihi batas atau form-data invalid")
+		return
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "field 'file' wajib diisi")
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(file)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "gagal membaca file")
+		return
+	}
+
+	mime := header.Header.Get("Content-Type")
+	if mime == "" {
+		mime = http.DetectContentType(data)
+	}
+	filename := header.Filename
+	caption := r.FormValue("caption")
+
+	msg, err := h.uc.SendMedia(r.Context(), claims.UserID, cid, data, mime, filename, caption)
+	if err != nil {
+		if errors.Is(err, repository.ErrContactNotFound) {
+			writeError(w, http.StatusNotFound, "contact not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeOK(w, msg)

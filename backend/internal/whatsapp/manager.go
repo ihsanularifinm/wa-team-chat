@@ -299,6 +299,127 @@ func (m *Manager) SendTyping(ctx context.Context, jidStr string, composing bool)
 	return c.SendChatPresence(ctx, jid, state, types.ChatPresenceMediaText)
 }
 
+// SendMedia mengirim media (image/audio/video/document) ke kontak. Mengembalikan
+// ID pesan & timestamp dari server WhatsApp.
+//
+// Caller bertanggung jawab pass `kind` yang sesuai dengan domain.MsgType*
+// (image/audio/video/document). MIME type dipakai untuk metadata pesan
+// (mis. "image/png", "audio/ogg").
+func (m *Manager) SendMedia(
+	ctx context.Context,
+	jidStr, kind string,
+	data []byte,
+	mime, filename, caption string,
+) (string, time.Time, error) {
+	m.mu.RLock()
+	c := m.client
+	m.mu.RUnlock()
+	if c == nil || !c.IsConnected() {
+		return "", time.Time{}, errors.New("whatsapp tidak terhubung")
+	}
+
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("parse jid: %w", err)
+	}
+
+	mediaType, err := mediaTypeForKind(kind)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+
+	resp, err := c.Upload(ctx, data, mediaType)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("upload media: %w", err)
+	}
+
+	waMsg, err := buildOutgoingMediaMessage(kind, &resp, mime, filename, caption)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+
+	sendResp, err := c.SendMessage(ctx, jid, waMsg)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("send media: %w", err)
+	}
+	return sendResp.ID, sendResp.Timestamp, nil
+}
+
+func mediaTypeForKind(kind string) (whatsmeow.MediaType, error) {
+	switch kind {
+	case "image":
+		return whatsmeow.MediaImage, nil
+	case "audio":
+		return whatsmeow.MediaAudio, nil
+	case "video":
+		return whatsmeow.MediaVideo, nil
+	case "document":
+		return whatsmeow.MediaDocument, nil
+	default:
+		return "", fmt.Errorf("unsupported media kind: %s", kind)
+	}
+}
+
+func buildOutgoingMediaMessage(kind string, resp *whatsmeow.UploadResponse, mime, filename, caption string) (*waE2E.Message, error) {
+	switch kind {
+	case "image":
+		m := &waE2E.ImageMessage{
+			URL:           &resp.URL,
+			DirectPath:    &resp.DirectPath,
+			MediaKey:      resp.MediaKey,
+			Mimetype:      proto.String(mime),
+			FileEncSHA256: resp.FileEncSHA256,
+			FileSHA256:    resp.FileSHA256,
+			FileLength:    &resp.FileLength,
+		}
+		if caption != "" {
+			m.Caption = proto.String(caption)
+		}
+		return &waE2E.Message{ImageMessage: m}, nil
+	case "audio":
+		m := &waE2E.AudioMessage{
+			URL:           &resp.URL,
+			DirectPath:    &resp.DirectPath,
+			MediaKey:      resp.MediaKey,
+			Mimetype:      proto.String(mime),
+			FileEncSHA256: resp.FileEncSHA256,
+			FileSHA256:    resp.FileSHA256,
+			FileLength:    &resp.FileLength,
+		}
+		return &waE2E.Message{AudioMessage: m}, nil
+	case "video":
+		m := &waE2E.VideoMessage{
+			URL:           &resp.URL,
+			DirectPath:    &resp.DirectPath,
+			MediaKey:      resp.MediaKey,
+			Mimetype:      proto.String(mime),
+			FileEncSHA256: resp.FileEncSHA256,
+			FileSHA256:    resp.FileSHA256,
+			FileLength:    &resp.FileLength,
+		}
+		if caption != "" {
+			m.Caption = proto.String(caption)
+		}
+		return &waE2E.Message{VideoMessage: m}, nil
+	case "document":
+		m := &waE2E.DocumentMessage{
+			URL:           &resp.URL,
+			DirectPath:    &resp.DirectPath,
+			MediaKey:      resp.MediaKey,
+			Mimetype:      proto.String(mime),
+			FileName:      proto.String(filename),
+			FileEncSHA256: resp.FileEncSHA256,
+			FileSHA256:    resp.FileSHA256,
+			FileLength:    &resp.FileLength,
+		}
+		if caption != "" {
+			m.Caption = proto.String(caption)
+		}
+		return &waE2E.Message{DocumentMessage: m}, nil
+	}
+	return nil, fmt.Errorf("unsupported kind: %s", kind)
+}
+
 // SubscribePresence subscribe ke presence updates kontak (online/offline + last seen).
 // WhatsApp tidak push presence kontak by default; harus subscribe per JID.
 func (m *Manager) SubscribePresence(ctx context.Context, jidStr string) error {

@@ -3,6 +3,8 @@ package usecase
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"strings"
 
 	"github.com/google/uuid"
@@ -19,21 +21,23 @@ type ChatUseCase struct {
 	contacts repository.ContactRepository
 	messages repository.MessageRepository
 	wa       *whatsapp.Manager
+	media    *whatsapp.MediaDownloader // untuk save file outgoing ke disk lokal
 	notifier whatsapp.Notifier
 }
 
 // NewChatUseCase membuat instance baru.
-// wa & notifier boleh nil saat write tidak diperlukan (mis. unit test read-only).
+// wa, media & notifier boleh nil saat write tidak diperlukan (mis. unit test read-only).
 func NewChatUseCase(
 	c repository.ContactRepository,
 	m repository.MessageRepository,
 	wa *whatsapp.Manager,
+	media *whatsapp.MediaDownloader,
 	notifier whatsapp.Notifier,
 ) *ChatUseCase {
 	if notifier == nil {
 		notifier = noopNotifier{}
 	}
-	return &ChatUseCase{contacts: c, messages: m, wa: wa, notifier: notifier}
+	return &ChatUseCase{contacts: c, messages: m, wa: wa, media: media, notifier: notifier}
 }
 
 // noopNotifier dipakai default kalau caller tidak pass notifier.
@@ -144,6 +148,83 @@ func (u *ChatUseCase) SendText(ctx context.Context, agentID, contactID uuid.UUID
 	})
 
 	return msg, nil
+}
+
+// SendMedia mengirim media (image/audio/video/document) ke kontak.
+//
+// Flow:
+//  1. Lookup contact + tentukan kind dari MIME (kalau kosong)
+//  2. Upload + send via whatsmeow (Manager.SendMedia)
+//  3. Save file ke disk lokal (best-effort — kalau gagal, pesan tetap tersimpan tanpa media_url)
+//  4. Insert ke DB sebagai is_from_me=true, sender_id=agentID
+//  5. Broadcast "message_out"
+func (u *ChatUseCase) SendMedia(
+	ctx context.Context,
+	agentID, contactID uuid.UUID,
+	data []byte,
+	mime, filename, caption string,
+) (*domain.Message, error) {
+	if u.wa == nil {
+		return nil, errors.New("whatsapp manager belum di-inject")
+	}
+	if len(data) == 0 {
+		return nil, errors.New("file kosong")
+	}
+
+	contact, err := u.contacts.FindByID(ctx, contactID)
+	if err != nil {
+		return nil, err
+	}
+
+	kind := whatsapp.DetectMediaKind(mime)
+	if kind == "" {
+		return nil, fmt.Errorf("tipe media tidak dikenali: %q", mime)
+	}
+
+	waID, ts, err := u.wa.SendMedia(ctx, contact.JID, kind, data, mime, filename, caption)
+	if err != nil {
+		return nil, err
+	}
+
+	// Save lokal best-effort.
+	var mediaURL string
+	if u.media != nil {
+		if url, serr := u.media.SaveBytes(data, mime, kind, waID); serr != nil {
+			log.Printf("[chat] save outgoing media local failed: %v", serr)
+		} else {
+			mediaURL = url
+		}
+	}
+
+	msg := &domain.Message{
+		ContactID:   contact.ID,
+		WAMessageID: ptrString(waID),
+		SenderID:    &agentID,
+		IsFromMe:    true,
+		MessageType: kind,
+		Content:     ptrIfNotEmpty(caption),
+		MediaURL:    ptrIfNotEmpty(mediaURL),
+		MediaMime:   ptrIfNotEmpty(mime),
+		ReadBy:      []string{agentID.String()},
+		Timestamp:   ts,
+	}
+
+	if _, err := u.messages.Insert(ctx, msg); err != nil {
+		return nil, err
+	}
+
+	u.notifier.Notify("message_out", map[string]any{
+		"message": msg,
+		"contact": contact,
+	})
+	return msg, nil
+}
+
+func ptrIfNotEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 func ptrString(s string) *string {
