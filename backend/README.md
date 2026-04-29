@@ -116,6 +116,9 @@ Pertama kali running:
 | `read_receipt`    | `{contact_id, agent_id, message_ids}` saat agent mark read  |
 | `chat_presence`   | `{jid, state, media}` kontak sedang `composing` / `paused`  |
 | `presence`        | `{jid, unavailable, last_seen?}` kontak online/offline      |
+| `delivery_status` | `{message_ids, status, timestamp}` ack untuk pesan outgoing |
+
+**Group chat support:** Backend menerima dan mengirim pesan group. Saat menerima, `messages.participant_jid` diisi dengan JID member yang mengirim. Frontend bisa menggunakan `contacts.is_group` untuk membedakan UI grup vs DM. `messages.delivery_status` (`sent` / `delivered` / `read` / `played` / `failed`) di-update otomatis lewat `events.Receipt` dari WhatsApp.
 
 ### Contoh Request
 
