@@ -23,6 +23,7 @@ indikator "Dibalas oleh", dan typing indicator realtime.
 - [x] **Backend extension** — group chat support, delivery/read receipt outgoing (sent → delivered → read)
 - [x] **Send media** — agent kirim image/audio/video/document via multipart upload + `client.Upload`
 - [x] **Quoted reply** — parse `ContextInfo.QuotedMessage` saat receive; build ContextInfo saat send (text & media)
+- [x] **Avatar + last_seen** — async fetch profile picture via `GetProfilePictureInfo`; update `last_seen_at` dari incoming message + presence event
 - [ ] **Task 4** — Next.js dashboard (login, admin panel QR, chat UI ala WA Web)
 
 ## Quick Start (Dev Workflow)

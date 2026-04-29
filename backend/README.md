@@ -123,6 +123,21 @@ Pertama kali running:
 
 **Quoted reply:** Pesan masuk dengan `ContextInfo.QuotedMessage` otomatis di-resolve ke `messages.quoted_id` (lookup via `wa_message_id`). Saat agent mengirim reply, body request bisa menyertakan `quoted_id` (UUID internal pesan) — backend akan membangun `ContextInfo` yang sesuai. `ListByContact` melakukan `LEFT JOIN` sehingga setiap pesan reply membawa preview snippet (`quoted_content`, `quoted_message_type`, `quoted_is_from_me`) tanpa fetch tambahan.
 
+**Avatar & last_seen:** Saat kontak baru pertama kali muncul (atau avatar masih NULL), backend menjalankan goroutine async untuk:
+
+1. Resolve URL via `client.GetProfilePictureInfo` — fallback gracefully untuk privacy locked / no photo
+2. Download bytes via HTTP GET
+3. Save ke `uploads/yyyy-mm-dd/avatar_{contactID}.{ext}` lewat `MediaDownloader.SaveBytes`
+4. Update `contacts.avatar_url` ke public URL (`/api/media/...`)
+
+`contacts.last_seen_at` di-update di tiga titik:
+
+- Setiap incoming message: `last_seen_at = evt.Info.Timestamp`
+- Presence event `unavailable=false`: `last_seen_at = NOW()`
+- Presence event `unavailable=true` dengan `LastSeen`: pakai timestamp event
+
+Repository menggunakan logic anti-downgrade (`WHERE last_seen_at < $2`) supaya event presence yang datang out-of-order tidak mengembalikan timestamp ke nilai lebih lama.
+
 ### Contoh Request
 
 **Login:**
