@@ -21,6 +21,7 @@ indikator "Dibalas oleh", dan typing indicator realtime.
 - [x] **Task 3** — WebSocket hub (qr/connected/message_in/message_out) + send text reply
 - [x] **Polish backend** — history sync import, auto mark-as-read, typing indicator + presence
 - [x] **Backend extension** — group chat support, delivery/read receipt outgoing (sent → delivered → read)
+- [x] **Send media** — agent kirim image/audio/video/document via multipart upload + `client.Upload`
 - [ ] **Task 4** — Next.js dashboard (login, admin panel QR, chat UI ala WA Web)
 
 ## Quick Start (Dev Workflow)

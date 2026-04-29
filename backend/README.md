@@ -95,12 +95,13 @@ Pertama kali running:
 
 ### Task 3 — Realtime + Send Reply
 
-| Method | Path                          |        Auth         | Deskripsi                                           |
-| ------ | ----------------------------- | :-----------------: | --------------------------------------------------- |
-| GET    | `/api/ws?token=<jwt>`         | JWT via query param | Upgrade ke WebSocket, subscribe ke event broadcast  |
-| POST   | `/api/contacts/{id}/messages` |         JWT         | Kirim text reply ke contact (body `{"text":""}`)    |
-| POST   | `/api/contacts/{id}/typing`   |         JWT         | Kirim typing indicator (body `{"composing":true}`)  |
-| POST   | `/api/contacts/{id}/read-all` |         JWT         | Tandai semua incoming msg dari contact sudah dibaca |
+| Method | Path                          |        Auth         | Deskripsi                                            |
+| ------ | ----------------------------- | :-----------------: | ---------------------------------------------------- |
+| GET    | `/api/ws?token=<jwt>`         | JWT via query param | Upgrade ke WebSocket, subscribe ke event broadcast   |
+| POST   | `/api/contacts/{id}/messages` |         JWT         | Kirim text reply ke contact (body `{"text":""}`)     |
+| POST   | `/api/contacts/{id}/media`    |         JWT         | Kirim media (multipart: `file` + opsional `caption`) |
+| POST   | `/api/contacts/{id}/typing`   |         JWT         | Kirim typing indicator (body `{"composing":true}`)   |
+| POST   | `/api/contacts/{id}/read-all` |         JWT         | Tandai semua incoming msg dari contact sudah dibaca  |
 
 **WebSocket events** (server → client, format `{"type":"...","data":{...}}`):
 
