@@ -249,9 +249,19 @@ func (m *Manager) setState(s State) {
 	m.mu.Unlock()
 }
 
-// SendText mengirim pesan teks ke JID tujuan. Mengembalikan ID pesan & timestamp
-// yang diberikan server WhatsApp — dipakai caller untuk simpan ke DB.
-func (m *Manager) SendText(ctx context.Context, jidStr, text string) (string, time.Time, error) {
+// QuoteRef adalah referensi ke pesan yang di-quote saat agent membalas.
+// Caller (ChatUseCase) sudah resolve dari quoted_id ke field-field ini.
+type QuoteRef struct {
+	WAMessageID string // stanza id asli
+	Participant string // JID pengirim asli (DM: contact JID, group: member JID)
+	RemoteJID   string // chat JID (DM: contact, group: group)
+	Content     string // konten asli (text atau caption) untuk QuotedMessage
+	MessageType string // domain msg type asli (untuk recompose QuotedMessage)
+}
+
+// SendText mengirim pesan teks ke JID tujuan. Jika quote != nil, pesan akan
+// di-bungkus ExtendedTextMessage dengan ContextInfo agar tampil sebagai reply.
+func (m *Manager) SendText(ctx context.Context, jidStr, text string, quote *QuoteRef) (string, time.Time, error) {
 	m.mu.RLock()
 	c := m.client
 	m.mu.RUnlock()
@@ -267,8 +277,18 @@ func (m *Manager) SendText(ctx context.Context, jidStr, text string) (string, ti
 		return "", time.Time{}, fmt.Errorf("parse jid: %w", err)
 	}
 
-	msg := &waE2E.Message{
-		Conversation: proto.String(text),
+	var msg *waE2E.Message
+	if quote != nil {
+		msg = &waE2E.Message{
+			ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:        proto.String(text),
+				ContextInfo: buildQuoteContextInfo(quote),
+			},
+		}
+	} else {
+		msg = &waE2E.Message{
+			Conversation: proto.String(text),
+		}
 	}
 
 	resp, err := c.SendMessage(ctx, jid, msg)
@@ -276,6 +296,27 @@ func (m *Manager) SendText(ctx context.Context, jidStr, text string) (string, ti
 		return "", time.Time{}, fmt.Errorf("send message: %w", err)
 	}
 	return resp.ID, resp.Timestamp, nil
+}
+
+// buildQuoteContextInfo membentuk *waE2E.ContextInfo untuk reply.
+// QuotedMessage diisi minimal (Conversation untuk text, atau pesan kosong untuk
+// media — cukup agar WhatsApp render reply preview di sisi penerima).
+func buildQuoteContextInfo(q *QuoteRef) *waE2E.ContextInfo {
+	quoted := &waE2E.Message{}
+	if q.MessageType == "text" || q.Content != "" {
+		quoted.Conversation = proto.String(q.Content)
+	}
+	ci := &waE2E.ContextInfo{
+		StanzaID:      proto.String(q.WAMessageID),
+		QuotedMessage: quoted,
+	}
+	if q.Participant != "" {
+		ci.Participant = proto.String(q.Participant)
+	}
+	if q.RemoteJID != "" {
+		ci.RemoteJID = proto.String(q.RemoteJID)
+	}
+	return ci
 }
 
 // SendTyping mengirim chat presence (typing/paused) ke kontak. Dipanggil saat
@@ -310,6 +351,7 @@ func (m *Manager) SendMedia(
 	jidStr, kind string,
 	data []byte,
 	mime, filename, caption string,
+	quote *QuoteRef,
 ) (string, time.Time, error) {
 	m.mu.RLock()
 	c := m.client
@@ -337,12 +379,30 @@ func (m *Manager) SendMedia(
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	if quote != nil {
+		attachQuoteToMedia(waMsg, quote)
+	}
 
 	sendResp, err := c.SendMessage(ctx, jid, waMsg)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("send media: %w", err)
 	}
 	return sendResp.ID, sendResp.Timestamp, nil
+}
+
+// attachQuoteToMedia menyisipkan ContextInfo (quote) ke pesan media yang sudah dibangun.
+func attachQuoteToMedia(msg *waE2E.Message, q *QuoteRef) {
+	ci := buildQuoteContextInfo(q)
+	switch {
+	case msg.GetImageMessage() != nil:
+		msg.GetImageMessage().ContextInfo = ci
+	case msg.GetAudioMessage() != nil:
+		msg.GetAudioMessage().ContextInfo = ci
+	case msg.GetVideoMessage() != nil:
+		msg.GetVideoMessage().ContextInfo = ci
+	case msg.GetDocumentMessage() != nil:
+		msg.GetDocumentMessage().ContextInfo = ci
+	}
 }
 
 func mediaTypeForKind(kind string) (whatsmeow.MediaType, error) {

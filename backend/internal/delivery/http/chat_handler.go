@@ -17,6 +17,19 @@ import (
 // MaxUploadBytes membatasi ukuran upload media dari agent (32 MiB).
 const MaxUploadBytes = 32 << 20
 
+// parseOptionalUUID mengubah pointer string opsional ke pointer UUID.
+// Return (nil, nil) untuk input nil/empty.
+func parseOptionalUUID(s *string) (*uuid.UUID, error) {
+	if s == nil || *s == "" {
+		return nil, nil
+	}
+	id, err := uuid.Parse(*s)
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
 // ChatHandler menangani endpoint /api/contacts/* untuk read-only inbox.
 type ChatHandler struct {
 	uc *usecase.ChatUseCase
@@ -91,14 +104,21 @@ func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Text string `json:"text"`
+		Text     string  `json:"text"`
+		QuotedID *string `json:"quoted_id,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 
-	msg, err := h.uc.SendText(r.Context(), claims.UserID, cid, body.Text)
+	quotedID, err := parseOptionalUUID(body.QuotedID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "quoted_id bukan UUID valid")
+		return
+	}
+
+	msg, err := h.uc.SendText(r.Context(), claims.UserID, cid, body.Text, quotedID)
 	if err != nil {
 		if errors.Is(err, repository.ErrContactNotFound) {
 			writeError(w, http.StatusNotFound, "contact not found")
@@ -158,7 +178,17 @@ func (h *ChatHandler) SendMedia(w http.ResponseWriter, r *http.Request) {
 	filename := header.Filename
 	caption := r.FormValue("caption")
 
-	msg, err := h.uc.SendMedia(r.Context(), claims.UserID, cid, data, mime, filename, caption)
+	var quotedID *uuid.UUID
+	if raw := r.FormValue("quoted_id"); raw != "" {
+		parsed, perr := uuid.Parse(raw)
+		if perr != nil {
+			writeError(w, http.StatusBadRequest, "quoted_id bukan UUID valid")
+			return
+		}
+		quotedID = &parsed
+	}
+
+	msg, err := h.uc.SendMedia(r.Context(), claims.UserID, cid, data, mime, filename, caption, quotedID)
 	if err != nil {
 		if errors.Is(err, repository.ErrContactNotFound) {
 			writeError(w, http.StatusNotFound, "contact not found")

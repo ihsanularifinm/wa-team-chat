@@ -56,4 +56,10 @@ type Message struct {
 	// Dipakai frontend untuk render label "Dibalas oleh: [Nama Agen]".
 	SenderName     *string `json:"sender_name,omitempty"`
 	SenderUsername *string `json:"sender_username,omitempty"`
+
+	// Field gabungan (denormalized) — diisi saat select join dengan messages
+	// (untuk render preview "Replying to: ..."). Hanya terisi kalau QuotedID != nil.
+	QuotedContent     *string `json:"quoted_content,omitempty"`
+	QuotedMessageType *string `json:"quoted_message_type,omitempty"`
+	QuotedIsFromMe    *bool   `json:"quoted_is_from_me,omitempty"`
 }

@@ -31,6 +31,12 @@ type MessageRepository interface {
 	// untuk satu wa_message_id. Mengembalikan domain.Message hasil UPDATE
 	// (atau ErrMessageNotFound jika tidak match).
 	UpdateDeliveryStatus(ctx context.Context, waMsgID, status string, ts time.Time) (*domain.Message, error)
+	// FindIDByWAID melookup UUID internal berdasarkan wa_message_id (digunakan
+	// untuk resolve quoted_id saat memproses ContextInfo). Return uuid.Nil + nil
+	// kalau tidak ditemukan (bukan error — quoted msg mungkin belum ter-import).
+	FindIDByWAID(ctx context.Context, waMsgID string) (uuid.UUID, error)
+	// FindByID mengambil satu pesan lengkap (untuk resolve quote saat send).
+	FindByID(ctx context.Context, id uuid.UUID) (*domain.Message, error)
 }
 
 type messageRepo struct {
@@ -152,6 +158,50 @@ func (r *messageRepo) UpdateDeliveryStatus(ctx context.Context, waMsgID, status 
 	return &m, nil
 }
 
+// FindIDByWAID resolve UUID internal dari wa_message_id (untuk quoted_id lookup).
+func (r *messageRepo) FindIDByWAID(ctx context.Context, waMsgID string) (uuid.UUID, error) {
+	if waMsgID == "" {
+		return uuid.Nil, nil
+	}
+	const q = `SELECT id FROM messages WHERE wa_message_id = $1 LIMIT 1`
+	var id uuid.UUID
+	err := r.pool.QueryRow(ctx, q, waMsgID).Scan(&id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, nil // quoted message belum ada di DB — tidak fatal
+		}
+		return uuid.Nil, fmt.Errorf("find message by wa_id: %w", err)
+	}
+	return id, nil
+}
+
+// FindByID mengembalikan satu pesan dari DB.
+func (r *messageRepo) FindByID(ctx context.Context, id uuid.UUID) (*domain.Message, error) {
+	const q = `
+		SELECT
+			id, contact_id, wa_message_id, sender_id, participant_jid, is_from_me,
+			message_type, content, media_url, media_mime, quoted_id, read_by,
+			delivery_status, delivered_at, read_at, timestamp, created_at
+		FROM messages WHERE id = $1`
+	var m domain.Message
+	err := r.pool.QueryRow(ctx, q, id).Scan(
+		&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID,
+		&m.IsFromMe, &m.MessageType, &m.Content, &m.MediaURL, &m.MediaMime,
+		&m.QuotedID, &m.ReadBy, &m.DeliveryStatus, &m.DeliveredAt, &m.ReadAt,
+		&m.Timestamp, &m.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrMessageNotFound
+		}
+		return nil, fmt.Errorf("find message: %w", err)
+	}
+	if m.ReadBy == nil {
+		m.ReadBy = []string{}
+	}
+	return &m, nil
+}
+
 // MarkContactRead menandai semua pesan incoming dari contact (yang belum dibaca
 // agent ini) sebagai sudah dibaca. Mengembalikan list ID message yang ter-update.
 func (r *messageRepo) MarkContactRead(ctx context.Context, contactID, agentID uuid.UUID) ([]uuid.UUID, error) {
@@ -196,9 +246,11 @@ func (r *messageRepo) ListByContact(ctx context.Context, contactID uuid.UUID, li
 			m.is_from_me, m.message_type, m.content, m.media_url, m.media_mime,
 			m.quoted_id, m.read_by, m.delivery_status, m.delivered_at, m.read_at,
 			m.timestamp, m.created_at,
-			u.full_name, u.username
+			u.full_name, u.username,
+			q.content, q.message_type, q.is_from_me
 		FROM messages m
 		LEFT JOIN users u ON u.id = m.sender_id
+		LEFT JOIN messages q ON q.id = m.quoted_id
 		WHERE m.contact_id = $1
 		ORDER BY m.timestamp DESC
 		LIMIT $2 OFFSET $3`
@@ -218,6 +270,7 @@ func (r *messageRepo) ListByContact(ctx context.Context, contactID uuid.UUID, li
 			&m.QuotedID, &m.ReadBy, &m.DeliveryStatus, &m.DeliveredAt, &m.ReadAt,
 			&m.Timestamp, &m.CreatedAt,
 			&m.SenderName, &m.SenderUsername,
+			&m.QuotedContent, &m.QuotedMessageType, &m.QuotedIsFromMe,
 		); err != nil {
 			return nil, err
 		}

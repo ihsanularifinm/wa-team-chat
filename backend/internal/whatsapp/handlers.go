@@ -182,6 +182,7 @@ func (h *MessageHandler) OnHistorySync(ctx context.Context, evt *events.HistoryS
 					}
 				}
 			}
+			msg.QuotedID = h.resolveQuotedID(ctx, webMsg.GetMessage())
 
 			inserted, err := h.messages.Insert(ctx, msg)
 			if err != nil {
@@ -268,6 +269,7 @@ func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 		return
 	}
 	msg.ParticipantJID = participantJID
+	msg.QuotedID = h.resolveQuotedID(ctx, evt.Message)
 
 	// Download media untuk pesan live (best-effort).
 	waMsg := evt.Message
@@ -357,6 +359,52 @@ func mapReceiptType(t types.ReceiptType) string {
 	default:
 		return ""
 	}
+}
+
+// extractContextInfo mengembalikan ContextInfo dari pesan apa pun yang punya
+// (text/image/audio/video/document/sticker). Return nil kalau tidak ada quote.
+func extractContextInfo(m *waE2E.Message) *waE2E.ContextInfo {
+	if m == nil {
+		return nil
+	}
+	switch {
+	case m.GetExtendedTextMessage() != nil:
+		return m.GetExtendedTextMessage().GetContextInfo()
+	case m.GetImageMessage() != nil:
+		return m.GetImageMessage().GetContextInfo()
+	case m.GetAudioMessage() != nil:
+		return m.GetAudioMessage().GetContextInfo()
+	case m.GetVideoMessage() != nil:
+		return m.GetVideoMessage().GetContextInfo()
+	case m.GetDocumentMessage() != nil:
+		return m.GetDocumentMessage().GetContextInfo()
+	case m.GetStickerMessage() != nil:
+		return m.GetStickerMessage().GetContextInfo()
+	}
+	return nil
+}
+
+// resolveQuotedID memeriksa ContextInfo dan jika ada referensi ke pesan lain
+// (StanzaID), lookup UUID internal-nya di DB. Mengembalikan nil pointer jika
+// tidak ada quote atau quoted message belum ter-import.
+func (h *MessageHandler) resolveQuotedID(ctx context.Context, m *waE2E.Message) *uuid.UUID {
+	ci := extractContextInfo(m)
+	if ci == nil {
+		return nil
+	}
+	stanza := ci.GetStanzaID()
+	if stanza == "" {
+		return nil
+	}
+	id, err := h.messages.FindIDByWAID(ctx, stanza)
+	if err != nil {
+		log.Printf("[whatsapp] resolve quoted (%s): %v", stanza, err)
+		return nil
+	}
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }
 
 // buildDomainMessage memetakan *waE2E.Message ke domain.Message.

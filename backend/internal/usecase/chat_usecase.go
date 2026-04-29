@@ -108,7 +108,7 @@ func (u *ChatUseCase) SendTyping(ctx context.Context, contactID uuid.UUID, compo
 //  2. Kirim via whatsmeow (Manager.SendText)
 //  3. Simpan pesan ke DB sebagai is_from_me=true, sender_id=agentID
 //  4. Broadcast "message_out" via notifier
-func (u *ChatUseCase) SendText(ctx context.Context, agentID, contactID uuid.UUID, text string) (*domain.Message, error) {
+func (u *ChatUseCase) SendText(ctx context.Context, agentID, contactID uuid.UUID, text string, quotedID *uuid.UUID) (*domain.Message, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, errors.New("text wajib diisi")
@@ -122,7 +122,12 @@ func (u *ChatUseCase) SendText(ctx context.Context, agentID, contactID uuid.UUID
 		return nil, err
 	}
 
-	waID, ts, err := u.wa.SendText(ctx, contact.JID, text)
+	quoteRef, err := u.resolveQuote(ctx, contact, quotedID)
+	if err != nil {
+		return nil, err
+	}
+
+	waID, ts, err := u.wa.SendText(ctx, contact.JID, text, quoteRef)
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +139,7 @@ func (u *ChatUseCase) SendText(ctx context.Context, agentID, contactID uuid.UUID
 		IsFromMe:    true,
 		MessageType: domain.MsgTypeText,
 		Content:     &text,
+		QuotedID:    quotedID,
 		ReadBy:      []string{agentID.String()}, // agen pengirim otomatis sudah "baca"
 		Timestamp:   ts,
 	}
@@ -150,6 +156,51 @@ func (u *ChatUseCase) SendText(ctx context.Context, agentID, contactID uuid.UUID
 	return msg, nil
 }
 
+// resolveQuote membangun *whatsapp.QuoteRef dari quotedID. Mengembalikan nil
+// jika quotedID nil atau pesannya tidak punya wa_message_id (mis. outgoing yang
+// belum di-ack — tidak bisa di-quote).
+func (u *ChatUseCase) resolveQuote(ctx context.Context, contact *domain.Contact, quotedID *uuid.UUID) (*whatsapp.QuoteRef, error) {
+	if quotedID == nil {
+		return nil, nil
+	}
+	quoted, err := u.messages.FindByID(ctx, *quotedID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve quoted message: %w", err)
+	}
+	if quoted.WAMessageID == nil || *quoted.WAMessageID == "" {
+		return nil, errors.New("pesan yang di-quote belum punya wa_message_id")
+	}
+
+	// Participant: untuk DM, kita pakai contact.JID (kalau quoted incoming) atau JID kita sendiri (kalau quoted outgoing).
+	// Untuk group, pakai participant_jid kalau ada (incoming dari member), atau JID kita (outgoing).
+	var participant string
+	if quoted.IsFromMe {
+		// kita yang kirim asli — participant = our own JID
+		if u.wa != nil {
+			if st := u.wa.Status(); st.JID != "" {
+				participant = st.JID
+			}
+		}
+	} else if contact.IsGroup && quoted.ParticipantJID != nil {
+		participant = *quoted.ParticipantJID
+	} else {
+		participant = contact.JID
+	}
+
+	content := ""
+	if quoted.Content != nil {
+		content = *quoted.Content
+	}
+
+	return &whatsapp.QuoteRef{
+		WAMessageID: *quoted.WAMessageID,
+		Participant: participant,
+		RemoteJID:   contact.JID,
+		Content:     content,
+		MessageType: quoted.MessageType,
+	}, nil
+}
+
 // SendMedia mengirim media (image/audio/video/document) ke kontak.
 //
 // Flow:
@@ -163,6 +214,7 @@ func (u *ChatUseCase) SendMedia(
 	agentID, contactID uuid.UUID,
 	data []byte,
 	mime, filename, caption string,
+	quotedID *uuid.UUID,
 ) (*domain.Message, error) {
 	if u.wa == nil {
 		return nil, errors.New("whatsapp manager belum di-inject")
@@ -181,7 +233,12 @@ func (u *ChatUseCase) SendMedia(
 		return nil, fmt.Errorf("tipe media tidak dikenali: %q", mime)
 	}
 
-	waID, ts, err := u.wa.SendMedia(ctx, contact.JID, kind, data, mime, filename, caption)
+	quoteRef, err := u.resolveQuote(ctx, contact, quotedID)
+	if err != nil {
+		return nil, err
+	}
+
+	waID, ts, err := u.wa.SendMedia(ctx, contact.JID, kind, data, mime, filename, caption, quoteRef)
 	if err != nil {
 		return nil, err
 	}
@@ -205,6 +262,7 @@ func (u *ChatUseCase) SendMedia(
 		Content:     ptrIfNotEmpty(caption),
 		MediaURL:    ptrIfNotEmpty(mediaURL),
 		MediaMime:   ptrIfNotEmpty(mime),
+		QuotedID:    quotedID,
 		ReadBy:      []string{agentID.String()},
 		Timestamp:   ts,
 	}
