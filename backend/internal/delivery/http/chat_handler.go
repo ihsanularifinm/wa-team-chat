@@ -39,10 +39,18 @@ func NewChatHandler(uc *usecase.ChatUseCase) *ChatHandler {
 	return &ChatHandler{uc: uc}
 }
 
-// ListContacts: GET /api/contacts?limit=50&offset=0
+// ListContacts: GET /api/contacts?limit=50&offset=0&filter=mine|unassigned|all
+// Default filter = `all`. `unread_count_for_me` di setiap item dihitung untuk
+// agent yang sedang login.
 func (h *ChatHandler) ListContacts(w http.ResponseWriter, r *http.Request) {
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
 	limit, offset := paginationFromQuery(r)
-	items, total, err := h.uc.ListContacts(r.Context(), limit, offset)
+	filter := parseContactFilter(r.URL.Query().Get("filter"))
+	items, total, err := h.uc.ListContacts(r.Context(), claims.UserID, filter, limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -52,7 +60,121 @@ func (h *ChatHandler) ListContacts(w http.ResponseWriter, r *http.Request) {
 		"total":  total,
 		"limit":  limit,
 		"offset": offset,
+		"filter": string(filter),
 	})
+}
+
+// parseContactFilter mengubah query string ke ContactFilter; nilai tak dikenal
+// dianggap `all`.
+func parseContactFilter(s string) repository.ContactFilter {
+	switch s {
+	case string(repository.ContactFilterMine):
+		return repository.ContactFilterMine
+	case string(repository.ContactFilterUnassigned):
+		return repository.ContactFilterUnassigned
+	default:
+		return repository.ContactFilterAll
+	}
+}
+
+// AssignContact: POST /api/contacts/{id}/assign
+// Body: {"agent_id": "<UUID>" | null}
+// Admin: assign ke siapa saja. Agent: hanya boleh claim diri sendiri / release.
+func (h *ChatHandler) AssignContact(w http.ResponseWriter, r *http.Request) {
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+
+	idStr := chi.URLParam(r, "id")
+	cid, err := uuid.Parse(idStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+
+	var body struct {
+		AgentID *string `json:"agent_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	targetID, err := parseOptionalUUID(body.AgentID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "agent_id bukan UUID valid")
+		return
+	}
+
+	contact, err := h.uc.AssignContact(r.Context(), cid, claims.UserID, claims.Role, targetID)
+	if err != nil {
+		if errors.Is(err, repository.ErrContactNotFound) {
+			writeError(w, http.StatusNotFound, "contact not found")
+			return
+		}
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeOK(w, contact)
+}
+
+// ClaimContact: POST /api/contacts/{id}/claim
+// Shorthand untuk "AssignContact ke diri sendiri". Agent boleh tanpa admin.
+func (h *ChatHandler) ClaimContact(w http.ResponseWriter, r *http.Request) {
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+
+	idStr := chi.URLParam(r, "id")
+	cid, err := uuid.Parse(idStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+
+	self := claims.UserID
+	contact, err := h.uc.AssignContact(r.Context(), cid, claims.UserID, claims.Role, &self)
+	if err != nil {
+		if errors.Is(err, repository.ErrContactNotFound) {
+			writeError(w, http.StatusNotFound, "contact not found")
+			return
+		}
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeOK(w, contact)
+}
+
+// ReleaseContact: POST /api/contacts/{id}/release
+// Shorthand untuk unassign. Agent hanya bisa release kontak yang sedang dia pegang.
+func (h *ChatHandler) ReleaseContact(w http.ResponseWriter, r *http.Request) {
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+
+	idStr := chi.URLParam(r, "id")
+	cid, err := uuid.Parse(idStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+
+	contact, err := h.uc.AssignContact(r.Context(), cid, claims.UserID, claims.Role, nil)
+	if err != nil {
+		if errors.Is(err, repository.ErrContactNotFound) {
+			writeError(w, http.StatusNotFound, "contact not found")
+			return
+		}
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeOK(w, contact)
 }
 
 // ListMessages: GET /api/contacts/{id}/messages?limit=50&offset=0
@@ -64,7 +186,12 @@ func (h *ChatHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := h.uc.GetContact(r.Context(), cid); err != nil {
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+	if _, err := h.uc.GetContact(r.Context(), cid, claims.UserID); err != nil {
 		if errors.Is(err, repository.ErrContactNotFound) {
 			writeError(w, http.StatusNotFound, "contact not found")
 			return

@@ -88,6 +88,9 @@ func NewRouter(deps RouterDeps) http.Handler {
 			p.Post("/contacts/{id}/media", deps.ChatHandler.SendMedia)
 			p.Post("/contacts/{id}/typing", deps.ChatHandler.Typing)
 			p.Post("/contacts/{id}/read-all", deps.ChatHandler.MarkContactRead)
+			p.Post("/contacts/{id}/claim", deps.ChatHandler.ClaimContact)
+			p.Post("/contacts/{id}/release", deps.ChatHandler.ReleaseContact)
+			p.Post("/contacts/{id}/assign", deps.ChatHandler.AssignContact)
 			p.Post("/messages/{id}/read", deps.ChatHandler.MarkRead)
 
 			// ----- Media file (auth required) -----

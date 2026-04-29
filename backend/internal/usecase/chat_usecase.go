@@ -46,13 +46,73 @@ type noopNotifier struct{}
 func (noopNotifier) Notify(string, interface{}) {}
 
 // ListContacts mengembalikan paginated contacts (urut last_seen).
-func (u *ChatUseCase) ListContacts(ctx context.Context, limit, offset int) ([]*domain.Contact, int, error) {
-	return u.contacts.List(ctx, limit, offset)
+// `agentID` dipakai untuk hitung unread_count_for_me; `filter` membatasi result
+// ke kontak milik agent ini / unassigned / semua (lihat repository.ContactFilter).
+func (u *ChatUseCase) ListContacts(
+	ctx context.Context,
+	agentID uuid.UUID,
+	filter repository.ContactFilter,
+	limit, offset int,
+) ([]*domain.Contact, int, error) {
+	return u.contacts.List(ctx, agentID, filter, limit, offset)
 }
 
-// GetContact mengembalikan detail satu contact.
-func (u *ChatUseCase) GetContact(ctx context.Context, id uuid.UUID) (*domain.Contact, error) {
-	return u.contacts.FindByID(ctx, id)
+// GetContact mengembalikan detail satu contact (dengan unread_count_for_me
+// dihitung untuk agentID yang dipass).
+func (u *ChatUseCase) GetContact(ctx context.Context, id, agentID uuid.UUID) (*domain.Contact, error) {
+	return u.contacts.FindByID(ctx, id, agentID)
+}
+
+// AssignContact set assigned_agent_id pada kontak.
+//
+// Authorization rules:
+//   - Admin boleh assign ke siapa saja (atau unassign).
+//   - Agent hanya boleh: claim untuk dirinya sendiri (targetAgentID == requesterID),
+//     atau release kalau saat ini dia yang pegang.
+//   - targetAgentID = nil  -> unassign.
+//
+// Setelah update, broadcast "contact_assigned" ke semua subscriber.
+func (u *ChatUseCase) AssignContact(
+	ctx context.Context,
+	contactID, requesterID uuid.UUID,
+	requesterRole string,
+	targetAgentID *uuid.UUID,
+) (*domain.Contact, error) {
+	current, err := u.contacts.FindByID(ctx, contactID, requesterID)
+	if err != nil {
+		return nil, err
+	}
+
+	isAdmin := requesterRole == "admin"
+	if !isAdmin {
+		switch {
+		case targetAgentID == nil:
+			// Release: hanya boleh kalau current pegang adalah requester.
+			if current.AssignedAgentID == nil || *current.AssignedAgentID != requesterID {
+				return nil, errors.New("hanya admin atau pemegang saat ini yang boleh release")
+			}
+		case *targetAgentID == requesterID:
+			// Claim self: ok kalau belum di-claim, atau yang pegang adalah requester (no-op).
+			if current.AssignedAgentID != nil && *current.AssignedAgentID != requesterID {
+				return nil, errors.New("kontak sedang dipegang agent lain; minta admin untuk reassign")
+			}
+		default:
+			return nil, errors.New("agent tidak boleh assign ke agent lain")
+		}
+	}
+
+	updated, err := u.contacts.UpdateAssignment(ctx, contactID, targetAgentID)
+	if err != nil {
+		return nil, err
+	}
+
+	u.notifier.Notify("contact_assigned", map[string]any{
+		"contact_id":        updated.ID,
+		"assigned_agent_id": updated.AssignedAgentID,
+		"assigned_at":       updated.AssignedAt,
+		"by":                requesterID,
+	})
+	return updated, nil
 }
 
 // ListMessages mengembalikan paginated messages dari satu contact (terbaru dulu).
@@ -89,7 +149,7 @@ func (u *ChatUseCase) SendTyping(ctx context.Context, contactID uuid.UUID, compo
 	if u.wa == nil {
 		return errors.New("whatsapp manager belum di-inject")
 	}
-	contact, err := u.contacts.FindByID(ctx, contactID)
+	contact, err := u.contacts.FindByID(ctx, contactID, uuid.Nil)
 	if err != nil {
 		return err
 	}
@@ -117,7 +177,7 @@ func (u *ChatUseCase) SendText(ctx context.Context, agentID, contactID uuid.UUID
 		return nil, errors.New("whatsapp manager belum di-inject")
 	}
 
-	contact, err := u.contacts.FindByID(ctx, contactID)
+	contact, err := u.contacts.FindByID(ctx, contactID, agentID)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +283,7 @@ func (u *ChatUseCase) SendMedia(
 		return nil, errors.New("file kosong")
 	}
 
-	contact, err := u.contacts.FindByID(ctx, contactID)
+	contact, err := u.contacts.FindByID(ctx, contactID, agentID)
 	if err != nil {
 		return nil, err
 	}

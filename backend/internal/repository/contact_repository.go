@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,17 +17,37 @@ import (
 // ErrContactNotFound dikembalikan saat contact tidak ditemukan.
 var ErrContactNotFound = errors.New("contact not found")
 
+// ContactFilter membatasi query List berdasarkan assignment.
+//
+//	ContactFilterAll        = semua kontak (default; admin overview)
+//	ContactFilterMine       = hanya kontak yang assigned_agent_id = agentID
+//	ContactFilterUnassigned = hanya kontak dengan assigned_agent_id IS NULL
+type ContactFilter string
+
+const (
+	ContactFilterAll        ContactFilter = "all"
+	ContactFilterMine       ContactFilter = "mine"
+	ContactFilterUnassigned ContactFilter = "unassigned"
+)
+
 // ContactRepository adalah kontrak akses data contact.
+//
+// Query read (List/FindByID/FindByJID) menerima `agentID` untuk menghitung
+// `unread_count_for_me` (jumlah pesan incoming yang belum dibaca oleh agent
+// tersebut). Pass uuid.Nil jika tidak butuh — counter akan 0.
 type ContactRepository interface {
 	Upsert(ctx context.Context, c *domain.Contact) (*domain.Contact, error)
-	FindByID(ctx context.Context, id uuid.UUID) (*domain.Contact, error)
-	FindByJID(ctx context.Context, jid string) (*domain.Contact, error)
-	List(ctx context.Context, limit, offset int) ([]*domain.Contact, int, error)
+	FindByID(ctx context.Context, id, agentID uuid.UUID) (*domain.Contact, error)
+	FindByJID(ctx context.Context, jid string, agentID uuid.UUID) (*domain.Contact, error)
+	List(ctx context.Context, agentID uuid.UUID, filter ContactFilter, limit, offset int) ([]*domain.Contact, int, error)
 	// UpdateAvatar set avatar_url. Pakai pointer agar bisa set ke NULL bila perlu.
 	UpdateAvatar(ctx context.Context, id uuid.UUID, url *string) error
 	// UpdateLastSeen update last_seen_at; dipanggil saat presence/contact event
 	// dari WhatsApp menandakan user aktif.
 	UpdateLastSeen(ctx context.Context, jid string, t time.Time) error
+	// UpdateAssignment set assigned_agent_id (NULL = unassign).
+	// assigned_at di-set NOW() saat agentID != nil, di-NULL-kan saat unassign.
+	UpdateAssignment(ctx context.Context, id uuid.UUID, agentID *uuid.UUID) (*domain.Contact, error)
 }
 
 type contactRepo struct {
@@ -39,7 +60,8 @@ func NewContactRepository(pool *pgxpool.Pool) ContactRepository {
 }
 
 // Upsert menambah/men-update contact berdasarkan JID. Field NULL/empty pada input
-// tidak akan menimpa nilai yang sudah ada (COALESCE).
+// tidak akan menimpa nilai yang sudah ada (COALESCE). Assignment fields (assigned_*)
+// TIDAK disentuh oleh upsert — kelola via UpdateAssignment terpisah.
 func (r *contactRepo) Upsert(ctx context.Context, c *domain.Contact) (*domain.Contact, error) {
 	const q = `
 		INSERT INTO contacts (id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at)
@@ -52,7 +74,8 @@ func (r *contactRepo) Upsert(ctx context.Context, c *domain.Contact) (*domain.Co
 			avatar_url   = COALESCE(EXCLUDED.avatar_url, contacts.avatar_url),
 			last_seen_at = COALESCE(EXCLUDED.last_seen_at, contacts.last_seen_at, NOW()),
 			updated_at   = NOW()
-		RETURNING id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at`
+		RETURNING id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at,
+				  assigned_agent_id, assigned_at, created_at, updated_at`
 
 	var out domain.Contact
 	err := r.pool.QueryRow(ctx, q,
@@ -66,10 +89,41 @@ func (r *contactRepo) Upsert(ctx context.Context, c *domain.Contact) (*domain.Co
 		c.LastSeenAt,
 	).Scan(
 		&out.ID, &out.JID, &out.IsGroup, &out.Phone, &out.Name, &out.PushName,
-		&out.AvatarURL, &out.LastSeenAt, &out.CreatedAt, &out.UpdatedAt,
+		&out.AvatarURL, &out.LastSeenAt,
+		&out.AssignedAgentID, &out.AssignedAt,
+		&out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("upsert contact: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateAssignment claim/unassign kontak. Pass agentID = nil untuk unassign.
+// Returns full contact dengan unread_count_for_me = 0 (caller harus refetch
+// kalau butuh).
+func (r *contactRepo) UpdateAssignment(ctx context.Context, id uuid.UUID, agentID *uuid.UUID) (*domain.Contact, error) {
+	const q = `
+		UPDATE contacts
+		SET assigned_agent_id = $2,
+		    assigned_at       = CASE WHEN $2::uuid IS NULL THEN NULL ELSE NOW() END,
+		    updated_at        = NOW()
+		WHERE id = $1
+		RETURNING id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at,
+				  assigned_agent_id, assigned_at, created_at, updated_at`
+
+	var out domain.Contact
+	err := r.pool.QueryRow(ctx, q, id, agentID).Scan(
+		&out.ID, &out.JID, &out.IsGroup, &out.Phone, &out.Name, &out.PushName,
+		&out.AvatarURL, &out.LastSeenAt,
+		&out.AssignedAgentID, &out.AssignedAt,
+		&out.CreatedAt, &out.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrContactNotFound
+		}
+		return nil, fmt.Errorf("update assignment: %w", err)
 	}
 	return &out, nil
 }
@@ -103,22 +157,50 @@ func (r *contactRepo) UpdateLastSeen(ctx context.Context, jid string, t time.Tim
 	return nil
 }
 
-func (r *contactRepo) FindByID(ctx context.Context, id uuid.UUID) (*domain.Contact, error) {
-	const q = `
-		SELECT id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at
-		FROM contacts WHERE id = $1`
-	return r.scanOne(r.pool.QueryRow(ctx, q, id))
+// selectContactCols adalah daftar kolom standar (urutan harus selaras
+// dengan scanOne). Subquery `unread_count_for_me` menghitung pesan incoming
+// yang BELUM dibaca agent (agent_id NOT in messages.read_by).
+//
+// Kalau caller pass agent='' (uuid.Nil), CASE WHEN langsung pulangkan 0 supaya
+// subquery yang mahal di-skip planner.
+const selectContactCols = `
+	c.id, c.jid, c.is_group, c.phone, c.name, c.push_name, c.avatar_url, c.last_seen_at,
+	c.assigned_agent_id, c.assigned_at,
+	CASE WHEN $AGENT$::text = '' THEN 0
+	     ELSE COALESCE((
+	         SELECT COUNT(*) FROM messages m
+	         WHERE m.contact_id = c.id
+	           AND m.is_from_me = FALSE
+	           AND NOT (m.read_by @> ARRAY[$AGENT$::text])
+	     ), 0)
+	END AS unread_count_for_me,
+	c.created_at, c.updated_at`
+
+// agentIDStr returns string form of agentID atau empty string kalau Nil
+// (artinya: tidak hitung unread, biar SQL hemat).
+func agentIDStr(id uuid.UUID) string {
+	if id == uuid.Nil {
+		return ""
+	}
+	return id.String()
 }
 
-func (r *contactRepo) FindByJID(ctx context.Context, jid string) (*domain.Contact, error) {
-	const q = `
-		SELECT id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at
-		FROM contacts WHERE jid = $1`
-	return r.scanOne(r.pool.QueryRow(ctx, q, jid))
+func (r *contactRepo) FindByID(ctx context.Context, id, agentID uuid.UUID) (*domain.Contact, error) {
+	q := `SELECT ` + replaceAgentParam(selectContactCols, "$2") + ` FROM contacts c WHERE c.id = $1`
+	return r.scanOne(r.pool.QueryRow(ctx, q, id, agentIDStr(agentID)))
+}
+
+func (r *contactRepo) FindByJID(ctx context.Context, jid string, agentID uuid.UUID) (*domain.Contact, error) {
+	q := `SELECT ` + replaceAgentParam(selectContactCols, "$2") + ` FROM contacts c WHERE c.jid = $1`
+	return r.scanOne(r.pool.QueryRow(ctx, q, jid, agentIDStr(agentID)))
 }
 
 // List mengembalikan contacts diurut paling baru aktif. Memberi total count untuk pagination.
-func (r *contactRepo) List(ctx context.Context, limit, offset int) ([]*domain.Contact, int, error) {
+// `filter` membatasi result-set:
+//   - ContactFilterAll        : semua kontak
+//   - ContactFilterMine       : hanya assigned_agent_id = agentID (agentID != Nil)
+//   - ContactFilterUnassigned : hanya assigned_agent_id IS NULL
+func (r *contactRepo) List(ctx context.Context, agentID uuid.UUID, filter ContactFilter, limit, offset int) ([]*domain.Contact, int, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -126,17 +208,39 @@ func (r *contactRepo) List(ctx context.Context, limit, offset int) ([]*domain.Co
 		offset = 0
 	}
 
+	where := ""
+	args := []any{agentIDStr(agentID), limit, offset}
+	switch filter {
+	case ContactFilterMine:
+		if agentID == uuid.Nil {
+			return nil, 0, errors.New("filter=mine butuh agent context")
+		}
+		where = "WHERE c.assigned_agent_id = $4"
+		args = append(args, agentID)
+	case ContactFilterUnassigned:
+		where = "WHERE c.assigned_agent_id IS NULL"
+	default:
+		// ContactFilterAll / kosong: no where clause
+	}
+
+	countQ := `SELECT COUNT(*) FROM contacts c ` + where
+	var countArgs []any
+	if filter == ContactFilterMine {
+		countArgs = []any{agentID}
+		// rewrite $4 -> $1 untuk count query
+		countQ = `SELECT COUNT(*) FROM contacts c WHERE c.assigned_agent_id = $1`
+	}
 	var total int
-	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM contacts`).Scan(&total); err != nil {
+	if err := r.pool.QueryRow(ctx, countQ, countArgs...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count contacts: %w", err)
 	}
 
-	const q = `
-		SELECT id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at
-		FROM contacts
-		ORDER BY last_seen_at DESC NULLS LAST, updated_at DESC
-		LIMIT $1 OFFSET $2`
-	rows, err := r.pool.Query(ctx, q, limit, offset)
+	q := `SELECT ` + replaceAgentParam(selectContactCols, "$1") + `
+		FROM contacts c
+		` + where + `
+		ORDER BY c.last_seen_at DESC NULLS LAST, c.updated_at DESC
+		LIMIT $2 OFFSET $3`
+	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query contacts: %w", err)
 	}
@@ -144,14 +248,11 @@ func (r *contactRepo) List(ctx context.Context, limit, offset int) ([]*domain.Co
 
 	out := make([]*domain.Contact, 0, limit)
 	for rows.Next() {
-		var c domain.Contact
-		if err := rows.Scan(
-			&c.ID, &c.JID, &c.IsGroup, &c.Phone, &c.Name, &c.PushName,
-			&c.AvatarURL, &c.LastSeenAt, &c.CreatedAt, &c.UpdatedAt,
-		); err != nil {
+		c, err := r.scanOneRows(rows)
+		if err != nil {
 			return nil, 0, err
 		}
-		out = append(out, &c)
+		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
@@ -159,11 +260,20 @@ func (r *contactRepo) List(ctx context.Context, limit, offset int) ([]*domain.Co
 	return out, total, nil
 }
 
+// replaceAgentParam mengganti placeholder "$AGENT$" di selectContactCols dengan
+// nomor parameter $N yang sesuai pada query call site.
+func replaceAgentParam(tpl, paramRef string) string {
+	return strings.ReplaceAll(tpl, "$AGENT$", paramRef)
+}
+
 func (r *contactRepo) scanOne(row pgx.Row) (*domain.Contact, error) {
 	var c domain.Contact
 	err := row.Scan(
 		&c.ID, &c.JID, &c.IsGroup, &c.Phone, &c.Name, &c.PushName,
-		&c.AvatarURL, &c.LastSeenAt, &c.CreatedAt, &c.UpdatedAt,
+		&c.AvatarURL, &c.LastSeenAt,
+		&c.AssignedAgentID, &c.AssignedAt,
+		&c.UnreadCountForMe,
+		&c.CreatedAt, &c.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -172,4 +282,16 @@ func (r *contactRepo) scanOne(row pgx.Row) (*domain.Contact, error) {
 		return nil, err
 	}
 	return &c, nil
+}
+
+func (r *contactRepo) scanOneRows(rows pgx.Rows) (*domain.Contact, error) {
+	var c domain.Contact
+	err := rows.Scan(
+		&c.ID, &c.JID, &c.IsGroup, &c.Phone, &c.Name, &c.PushName,
+		&c.AvatarURL, &c.LastSeenAt,
+		&c.AssignedAgentID, &c.AssignedAt,
+		&c.UnreadCountForMe,
+		&c.CreatedAt, &c.UpdatedAt,
+	)
+	return &c, err
 }
