@@ -13,6 +13,7 @@ const (
 	EventReadReceipt    = "read_receipt"    // agen membaca pesan(s) dari satu contact
 	EventChatPresence   = "chat_presence"   // kontak sedang typing/paused
 	EventPresence       = "presence"        // kontak online/offline (last seen)
+	EventDeliveryStatus = "delivery_status" // delivery / read receipt untuk pesan outgoing
 )
 
 // Event adalah envelope untuk semua broadcast WebSocket.

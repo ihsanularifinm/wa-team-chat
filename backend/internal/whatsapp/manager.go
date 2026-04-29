@@ -26,6 +26,7 @@ type EventHandler interface {
 	OnLoggedOut()
 	OnChatPresence(ctx context.Context, evt *events.ChatPresence)
 	OnPresence(ctx context.Context, evt *events.Presence)
+	OnReceipt(ctx context.Context, evt *events.Receipt)
 }
 
 // Manager adalah singleton untuk satu akun WhatsApp aktif.
@@ -178,6 +179,8 @@ func (m *Manager) dispatch(rawEvt interface{}) {
 		m.handler.OnChatPresence(ctx, evt)
 	case *events.Presence:
 		m.handler.OnPresence(ctx, evt)
+	case *events.Receipt:
+		m.handler.OnReceipt(ctx, evt)
 	}
 }
 

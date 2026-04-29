@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -122,15 +123,33 @@ func (h *MessageHandler) OnHistorySync(ctx context.Context, evt *events.HistoryS
 		}
 		jidStr := conv.GetID()
 		contactJID, err := types.ParseJID(jidStr)
-		if err != nil || contactJID.Server != types.DefaultUserServer {
-			continue // skip group, broadcast, status
+		if err != nil {
+			continue
+		}
+		// Hanya proses DM & group; skip status/broadcast/newsletter.
+		isGroup := false
+		switch contactJID.Server {
+		case types.DefaultUserServer:
+			// DM
+		case types.GroupServer:
+			isGroup = true
+		default:
+			continue
 		}
 
-		contact, err := h.contacts.Upsert(ctx, &domain.Contact{
+		contactRow := &domain.Contact{
 			JID:      contactJID.String(),
-			Phone:    strPtr(contactJID.User),
+			IsGroup:  isGroup,
 			PushName: strPtr(conv.GetName()),
-		})
+		}
+		if !isGroup {
+			contactRow.Phone = strPtr(contactJID.User)
+		} else if conv.GetName() != "" {
+			n := conv.GetName()
+			contactRow.Name = &n
+		}
+
+		contact, err := h.contacts.Upsert(ctx, contactRow)
 		if err != nil {
 			log.Printf("[whatsapp] history: upsert contact (%s) failed: %v", jidStr, err)
 			continue
@@ -154,6 +173,14 @@ func (h *MessageHandler) OnHistorySync(ctx context.Context, evt *events.HistoryS
 			if msg == nil {
 				skipped++
 				continue
+			}
+			if isGroup {
+				if pjid := webMsg.GetParticipant(); pjid != "" {
+					if pj, perr := types.ParseJID(pjid); perr == nil {
+						p := pj.ToNonAD().String()
+						msg.ParticipantJID = &p
+					}
+				}
 			}
 
 			inserted, err := h.messages.Insert(ctx, msg)
@@ -180,18 +207,15 @@ func (h *MessageHandler) OnHistorySync(ctx context.Context, evt *events.HistoryS
 	}
 }
 
-// OnMessage menyimpan pesan masuk ke DB. Saat ini hanya menangani pesan personal
-// (bukan group, bukan broadcast).
+// OnMessage menyimpan pesan masuk ke DB. Mendukung pesan personal (DM) maupun
+// group (grup di-tandai dengan `is_group=true` dan `participant_jid` diisi).
+// Pesan dari diri sendiri (echo dari device lain) tetap di-skip karena outgoing
+// di-handle oleh ChatUseCase.SendText.
 func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 	if evt == nil || evt.Message == nil {
 		return
 	}
-	// Skip pesan dari diri sendiri di device lain (akan kita handle saat outgoing API)
 	if evt.Info.IsFromMe {
-		return
-	}
-	// Skip group chat dulu — fokus 1-on-1
-	if evt.Info.IsGroup {
 		return
 	}
 
@@ -200,24 +224,50 @@ func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 		return
 	}
 
-	jid := sender.ToNonAD().String()
-	pushName := evt.Info.PushName
+	var (
+		contactJID    string
+		participantJID *string
+		isGroup       = evt.Info.IsGroup
+		pushName      = evt.Info.PushName
+		phone         *string
+		name          *string
+	)
+	if isGroup {
+		contactJID = evt.Info.Chat.String()
+		participant := sender.ToNonAD().String()
+		participantJID = &participant
+		// Best-effort: ambil group subject sebagai contact name.
+		if h.clientFn != nil {
+			if c := h.clientFn(); c != nil {
+				if gi, gerr := c.GetGroupInfo(ctx, evt.Info.Chat); gerr == nil && gi != nil && gi.Name != "" {
+					n := gi.Name
+					name = &n
+				}
+			}
+		}
+	} else {
+		contactJID = sender.ToNonAD().String()
+		phone = strPtr(sender.User)
+	}
 
 	contact, err := h.contacts.Upsert(ctx, &domain.Contact{
-		JID:      jid,
-		Phone:    strPtr(sender.User),
+		JID:      contactJID,
+		IsGroup:  isGroup,
+		Phone:    phone,
+		Name:     name,
 		PushName: strPtr(pushName),
 	})
 	if err != nil {
-		log.Printf("[whatsapp] upsert contact (%s) failed: %v", jid, err)
+		log.Printf("[whatsapp] upsert contact (%s) failed: %v", contactJID, err)
 		return
 	}
 
 	msg := buildDomainMessage(contact.ID, evt.Info.ID, false, evt.Info.Timestamp, evt.Message)
 	if msg == nil {
-		log.Printf("[whatsapp] unsupported message type from %s (id=%s)", jid, evt.Info.ID)
+		log.Printf("[whatsapp] unsupported message type from %s (id=%s)", contactJID, evt.Info.ID)
 		return
 	}
+	msg.ParticipantJID = participantJID
 
 	// Download media untuk pesan live (best-effort).
 	waMsg := evt.Message
@@ -243,13 +293,70 @@ func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 		// Sudah ada di DB (mis. dari history sync sebelumnya) — skip broadcast.
 		return
 	}
-	log.Printf("[whatsapp] saved msg id=%s type=%s from=%s", msg.ID, msg.MessageType, jid)
+	log.Printf("[whatsapp] saved msg id=%s type=%s from=%s group=%v",
+		msg.ID, msg.MessageType, contactJID, isGroup)
 
 	// Broadcast ke WS subscriber (frontend agent yang lagi online).
 	h.notifier.Notify("message_in", map[string]any{
 		"message": msg,
 		"contact": contact,
 	})
+}
+
+// OnReceipt dipanggil saat ada acknowledgment dari WhatsApp untuk pesan outgoing
+// kita (delivered / read / played) atau saat device lain dari kita membaca pesan
+// incoming (read-self).
+func (h *MessageHandler) OnReceipt(ctx context.Context, evt *events.Receipt) {
+	if evt == nil || len(evt.MessageIDs) == 0 {
+		return
+	}
+
+	status := mapReceiptType(evt.Type)
+	if status == "" {
+		return // tipe yang tidak relevan untuk progress UI (retry, sender, dll.)
+	}
+
+	ts := evt.Timestamp
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+
+	updated := make([]string, 0, len(evt.MessageIDs))
+	for _, mid := range evt.MessageIDs {
+		if _, err := h.messages.UpdateDeliveryStatus(ctx, string(mid), status, ts); err != nil {
+			if errors.Is(err, repository.ErrMessageNotFound) {
+				continue // pesan belum di-import (mis. echo dari device lain)
+			}
+			log.Printf("[whatsapp] update delivery (%s, %s): %v", mid, status, err)
+			continue
+		}
+		updated = append(updated, string(mid))
+	}
+
+	if len(updated) > 0 {
+		h.notifier.Notify("delivery_status", map[string]any{
+			"message_ids": updated,
+			"status":      status,
+			"timestamp":   ts,
+		})
+	}
+}
+
+// mapReceiptType memetakan whatsmeow types.ReceiptType ke domain delivery status.
+// String kosong = tipe yang tidak kita simpan.
+func mapReceiptType(t types.ReceiptType) string {
+	switch t {
+	case types.ReceiptTypeDelivered:
+		return domain.DeliveryDelivered
+	case types.ReceiptTypeRead, types.ReceiptTypeReadSelf:
+		return domain.DeliveryRead
+	case types.ReceiptTypePlayed, types.ReceiptTypePlayedSelf:
+		return domain.DeliveryPlayed
+	case types.ReceiptTypeServerError:
+		return domain.DeliveryFailed
+	default:
+		return ""
+	}
 }
 
 // buildDomainMessage memetakan *waE2E.Message ke domain.Message.

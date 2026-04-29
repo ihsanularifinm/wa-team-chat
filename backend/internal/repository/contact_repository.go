@@ -36,28 +36,30 @@ func NewContactRepository(pool *pgxpool.Pool) ContactRepository {
 // tidak akan menimpa nilai yang sudah ada (COALESCE).
 func (r *contactRepo) Upsert(ctx context.Context, c *domain.Contact) (*domain.Contact, error) {
 	const q = `
-		INSERT INTO contacts (id, jid, phone, name, push_name, avatar_url, last_seen_at)
-		VALUES (COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, COALESCE($7, NOW()))
+		INSERT INTO contacts (id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at)
+		VALUES (COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7, COALESCE($8, NOW()))
 		ON CONFLICT (jid) DO UPDATE SET
+			is_group     = EXCLUDED.is_group OR contacts.is_group,
 			phone        = COALESCE(EXCLUDED.phone, contacts.phone),
 			name         = COALESCE(EXCLUDED.name, contacts.name),
 			push_name    = COALESCE(EXCLUDED.push_name, contacts.push_name),
 			avatar_url   = COALESCE(EXCLUDED.avatar_url, contacts.avatar_url),
 			last_seen_at = COALESCE(EXCLUDED.last_seen_at, contacts.last_seen_at, NOW()),
 			updated_at   = NOW()
-		RETURNING id, jid, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at`
+		RETURNING id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at`
 
 	var out domain.Contact
 	err := r.pool.QueryRow(ctx, q,
 		nullableUUID(c.ID),
 		c.JID,
+		c.IsGroup,
 		c.Phone,
 		c.Name,
 		c.PushName,
 		c.AvatarURL,
 		c.LastSeenAt,
 	).Scan(
-		&out.ID, &out.JID, &out.Phone, &out.Name, &out.PushName,
+		&out.ID, &out.JID, &out.IsGroup, &out.Phone, &out.Name, &out.PushName,
 		&out.AvatarURL, &out.LastSeenAt, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
@@ -68,14 +70,14 @@ func (r *contactRepo) Upsert(ctx context.Context, c *domain.Contact) (*domain.Co
 
 func (r *contactRepo) FindByID(ctx context.Context, id uuid.UUID) (*domain.Contact, error) {
 	const q = `
-		SELECT id, jid, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at
+		SELECT id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at
 		FROM contacts WHERE id = $1`
 	return r.scanOne(r.pool.QueryRow(ctx, q, id))
 }
 
 func (r *contactRepo) FindByJID(ctx context.Context, jid string) (*domain.Contact, error) {
 	const q = `
-		SELECT id, jid, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at
+		SELECT id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at
 		FROM contacts WHERE jid = $1`
 	return r.scanOne(r.pool.QueryRow(ctx, q, jid))
 }
@@ -95,7 +97,7 @@ func (r *contactRepo) List(ctx context.Context, limit, offset int) ([]*domain.Co
 	}
 
 	const q = `
-		SELECT id, jid, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at
+		SELECT id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at, created_at, updated_at
 		FROM contacts
 		ORDER BY last_seen_at DESC NULLS LAST, updated_at DESC
 		LIMIT $1 OFFSET $2`
@@ -109,7 +111,7 @@ func (r *contactRepo) List(ctx context.Context, limit, offset int) ([]*domain.Co
 	for rows.Next() {
 		var c domain.Contact
 		if err := rows.Scan(
-			&c.ID, &c.JID, &c.Phone, &c.Name, &c.PushName,
+			&c.ID, &c.JID, &c.IsGroup, &c.Phone, &c.Name, &c.PushName,
 			&c.AvatarURL, &c.LastSeenAt, &c.CreatedAt, &c.UpdatedAt,
 		); err != nil {
 			return nil, 0, err
@@ -125,7 +127,7 @@ func (r *contactRepo) List(ctx context.Context, limit, offset int) ([]*domain.Co
 func (r *contactRepo) scanOne(row pgx.Row) (*domain.Contact, error) {
 	var c domain.Contact
 	err := row.Scan(
-		&c.ID, &c.JID, &c.Phone, &c.Name, &c.PushName,
+		&c.ID, &c.JID, &c.IsGroup, &c.Phone, &c.Name, &c.PushName,
 		&c.AvatarURL, &c.LastSeenAt, &c.CreatedAt, &c.UpdatedAt,
 	)
 	if err != nil {

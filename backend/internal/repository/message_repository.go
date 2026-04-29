@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zs/wa-team-chat/backend/internal/domain"
@@ -25,6 +27,10 @@ type MessageRepository interface {
 	// MarkContactRead menandai semua incoming msg dari contact yang belum dibaca
 	// agent ini sebagai "sudah dibaca". Mengembalikan ID pesan yang baru di-mark.
 	MarkContactRead(ctx context.Context, contactID, agentID uuid.UUID) ([]uuid.UUID, error)
+	// UpdateDeliveryStatus update kolom delivery_status (+ delivered_at / read_at)
+	// untuk satu wa_message_id. Mengembalikan domain.Message hasil UPDATE
+	// (atau ErrMessageNotFound jika tidak match).
+	UpdateDeliveryStatus(ctx context.Context, waMsgID, status string, ts time.Time) (*domain.Message, error)
 }
 
 type messageRepo struct {
@@ -44,15 +50,24 @@ func (r *messageRepo) Insert(ctx context.Context, m *domain.Message) (bool, erro
 	if m.ReadBy == nil {
 		m.ReadBy = []string{}
 	}
+	if m.DeliveryStatus == "" {
+		if m.IsFromMe {
+			m.DeliveryStatus = domain.DeliverySent
+		} else {
+			m.DeliveryStatus = domain.DeliveryDelivered
+		}
+	}
 
 	const q = `
 		WITH ins AS (
 			INSERT INTO messages (
-				id, contact_id, wa_message_id, sender_id, is_from_me, message_type,
-				content, media_url, media_mime, quoted_id, read_by, timestamp
+				id, contact_id, wa_message_id, sender_id, participant_jid, is_from_me, message_type,
+				content, media_url, media_mime, quoted_id, read_by, delivery_status,
+				delivered_at, read_at, timestamp
 			)
 			VALUES (
-				COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+				COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7,
+				$8, $9, $10, $11, $12, $13, $14, $15, $16
 			)
 			ON CONFLICT (wa_message_id) DO NOTHING
 			RETURNING id, created_at
@@ -69,6 +84,7 @@ func (r *messageRepo) Insert(ctx context.Context, m *domain.Message) (bool, erro
 		m.ContactID,
 		m.WAMessageID,
 		nullableUUIDPtr(m.SenderID),
+		m.ParticipantJID,
 		m.IsFromMe,
 		m.MessageType,
 		m.Content,
@@ -76,12 +92,64 @@ func (r *messageRepo) Insert(ctx context.Context, m *domain.Message) (bool, erro
 		m.MediaMime,
 		nullableUUIDPtr(m.QuotedID),
 		m.ReadBy,
+		m.DeliveryStatus,
+		m.DeliveredAt,
+		m.ReadAt,
 		m.Timestamp,
 	).Scan(&m.ID, &m.CreatedAt, &inserted)
 	if err != nil {
 		return false, fmt.Errorf("insert message: %w", err)
 	}
 	return inserted, nil
+}
+
+// UpdateDeliveryStatus meng-update kolom delivery_status (+ delivered_at /
+// read_at sesuai status) untuk satu pesan yang diidentifikasi via wa_message_id.
+// Mengembalikan row hasil update; ErrMessageNotFound jika wa_id tidak ditemukan.
+func (r *messageRepo) UpdateDeliveryStatus(ctx context.Context, waMsgID, status string, ts time.Time) (*domain.Message, error) {
+	// Status priority: read > played > delivered > sent > pending.
+	// Jangan downgrade (mis. dari read ke delivered).
+	const q = `
+		UPDATE messages m
+		SET
+			delivery_status = CASE
+				WHEN m.delivery_status = 'read' AND $2 IN ('delivered','sent','played','pending') THEN m.delivery_status
+				WHEN m.delivery_status = 'played' AND $2 IN ('delivered','sent','pending') THEN m.delivery_status
+				WHEN m.delivery_status = 'delivered' AND $2 IN ('sent','pending') THEN m.delivery_status
+				ELSE $2
+			END,
+			delivered_at = CASE
+				WHEN $2 IN ('delivered','read','played') AND m.delivered_at IS NULL THEN $3
+				ELSE m.delivered_at
+			END,
+			read_at = CASE
+				WHEN $2 = 'read' AND m.read_at IS NULL THEN $3
+				ELSE m.read_at
+			END
+		WHERE m.wa_message_id = $1
+		RETURNING
+			m.id, m.contact_id, m.wa_message_id, m.sender_id, m.participant_jid,
+			m.is_from_me, m.message_type, m.content, m.media_url, m.media_mime,
+			m.quoted_id, m.read_by, m.delivery_status, m.delivered_at, m.read_at,
+			m.timestamp, m.created_at`
+
+	row := r.pool.QueryRow(ctx, q, waMsgID, status, ts)
+	var m domain.Message
+	if err := row.Scan(
+		&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID,
+		&m.IsFromMe, &m.MessageType, &m.Content, &m.MediaURL, &m.MediaMime,
+		&m.QuotedID, &m.ReadBy, &m.DeliveryStatus, &m.DeliveredAt, &m.ReadAt,
+		&m.Timestamp, &m.CreatedAt,
+	); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrMessageNotFound
+		}
+		return nil, fmt.Errorf("update delivery status: %w", err)
+	}
+	if m.ReadBy == nil {
+		m.ReadBy = []string{}
+	}
+	return &m, nil
 }
 
 // MarkContactRead menandai semua pesan incoming dari contact (yang belum dibaca
@@ -124,9 +192,10 @@ func (r *messageRepo) ListByContact(ctx context.Context, contactID uuid.UUID, li
 
 	const q = `
 		SELECT
-			m.id, m.contact_id, m.wa_message_id, m.sender_id, m.is_from_me,
-			m.message_type, m.content, m.media_url, m.media_mime, m.quoted_id,
-			m.read_by, m.timestamp, m.created_at,
+			m.id, m.contact_id, m.wa_message_id, m.sender_id, m.participant_jid,
+			m.is_from_me, m.message_type, m.content, m.media_url, m.media_mime,
+			m.quoted_id, m.read_by, m.delivery_status, m.delivered_at, m.read_at,
+			m.timestamp, m.created_at,
 			u.full_name, u.username
 		FROM messages m
 		LEFT JOIN users u ON u.id = m.sender_id
@@ -144,9 +213,10 @@ func (r *messageRepo) ListByContact(ctx context.Context, contactID uuid.UUID, li
 	for rows.Next() {
 		var m domain.Message
 		if err := rows.Scan(
-			&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.IsFromMe,
-			&m.MessageType, &m.Content, &m.MediaURL, &m.MediaMime, &m.QuotedID,
-			&m.ReadBy, &m.Timestamp, &m.CreatedAt,
+			&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID,
+			&m.IsFromMe, &m.MessageType, &m.Content, &m.MediaURL, &m.MediaMime,
+			&m.QuotedID, &m.ReadBy, &m.DeliveryStatus, &m.DeliveredAt, &m.ReadAt,
+			&m.Timestamp, &m.CreatedAt,
 			&m.SenderName, &m.SenderUsername,
 		); err != nil {
 			return nil, err
