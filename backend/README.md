@@ -95,13 +95,13 @@ Pertama kali running:
 
 ### Task 3 — Realtime + Send Reply
 
-| Method | Path                          |        Auth         | Deskripsi                                            |
-| ------ | ----------------------------- | :-----------------: | ---------------------------------------------------- |
-| GET    | `/api/ws?token=<jwt>`         | JWT via query param | Upgrade ke WebSocket, subscribe ke event broadcast   |
-| POST   | `/api/contacts/{id}/messages` |         JWT         | Kirim text reply ke contact (body `{"text":""}`)     |
-| POST   | `/api/contacts/{id}/media`    |         JWT         | Kirim media (multipart: `file` + opsional `caption`) |
-| POST   | `/api/contacts/{id}/typing`   |         JWT         | Kirim typing indicator (body `{"composing":true}`)   |
-| POST   | `/api/contacts/{id}/read-all` |         JWT         | Tandai semua incoming msg dari contact sudah dibaca  |
+| Method | Path                          |        Auth         | Deskripsi                                                      |
+| ------ | ----------------------------- | :-----------------: | -------------------------------------------------------------- |
+| GET    | `/api/ws?token=<jwt>`         | JWT via query param | Upgrade ke WebSocket, subscribe ke event broadcast             |
+| POST   | `/api/contacts/{id}/messages` |         JWT         | Kirim text reply (body `{"text":"...", "quoted_id":"<uuid>"}`) |
+| POST   | `/api/contacts/{id}/media`    |         JWT         | Kirim media (multipart: `file`, `caption`, `quoted_id`)        |
+| POST   | `/api/contacts/{id}/typing`   |         JWT         | Kirim typing indicator (body `{"composing":true}`)             |
+| POST   | `/api/contacts/{id}/read-all` |         JWT         | Tandai semua incoming msg dari contact sudah dibaca            |
 
 **WebSocket events** (server → client, format `{"type":"...","data":{...}}`):
 
@@ -120,6 +120,8 @@ Pertama kali running:
 | `delivery_status` | `{message_ids, status, timestamp}` ack untuk pesan outgoing |
 
 **Group chat support:** Backend menerima dan mengirim pesan group. Saat menerima, `messages.participant_jid` diisi dengan JID member yang mengirim. Frontend bisa menggunakan `contacts.is_group` untuk membedakan UI grup vs DM. `messages.delivery_status` (`sent` / `delivered` / `read` / `played` / `failed`) di-update otomatis lewat `events.Receipt` dari WhatsApp.
+
+**Quoted reply:** Pesan masuk dengan `ContextInfo.QuotedMessage` otomatis di-resolve ke `messages.quoted_id` (lookup via `wa_message_id`). Saat agent mengirim reply, body request bisa menyertakan `quoted_id` (UUID internal pesan) — backend akan membangun `ContextInfo` yang sesuai. `ListByContact` melakukan `LEFT JOIN` sehingga setiap pesan reply membawa preview snippet (`quoted_content`, `quoted_message_type`, `quoted_is_from_me`) tanpa fetch tambahan.
 
 ### Contoh Request
 
