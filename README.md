@@ -18,7 +18,8 @@ indikator "Dibalas oleh", dan typing indicator realtime.
 
 - [x] **Task 1** — Setup Go, DB schema, login JWT
 - [x] **Task 2** — Integrasi `whatsmeow` (QR, event handler, media download, admin endpoints)
-- [x] **Task 3** — WebSocket hub (push realtime: qr/connected/message_in/message_out) + send text reply
+- [x] **Task 3** — WebSocket hub (qr/connected/message_in/message_out) + send text reply
+- [x] **Polish backend** — history sync import, auto mark-as-read, typing indicator + presence
 - [ ] **Task 4** — Next.js dashboard (login, admin panel QR, chat UI ala WA Web)
 
 ## Quick Start (Dev Workflow)

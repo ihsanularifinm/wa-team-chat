@@ -95,21 +95,27 @@ Pertama kali running:
 
 ### Task 3 — Realtime + Send Reply
 
-| Method | Path                          |        Auth         | Deskripsi                                          |
-| ------ | ----------------------------- | :-----------------: | -------------------------------------------------- |
-| GET    | `/api/ws?token=<jwt>`         | JWT via query param | Upgrade ke WebSocket, subscribe ke event broadcast |
-| POST   | `/api/contacts/{id}/messages` |         JWT         | Kirim text reply ke contact (body `{"text":""}`)   |
+| Method | Path                          |        Auth         | Deskripsi                                           |
+| ------ | ----------------------------- | :-----------------: | --------------------------------------------------- |
+| GET    | `/api/ws?token=<jwt>`         | JWT via query param | Upgrade ke WebSocket, subscribe ke event broadcast  |
+| POST   | `/api/contacts/{id}/messages` |         JWT         | Kirim text reply ke contact (body `{"text":""}`)    |
+| POST   | `/api/contacts/{id}/typing`   |         JWT         | Kirim typing indicator (body `{"composing":true}`)  |
+| POST   | `/api/contacts/{id}/read-all` |         JWT         | Tandai semua incoming msg dari contact sudah dibaca |
 
 **WebSocket events** (server → client, format `{"type":"...","data":{...}}`):
 
-| Event             | Payload                                            |
-| ----------------- | -------------------------------------------------- |
-| `qr`              | `{qr, qr_png}` saat ada QR baru                    |
-| `wa_connected`    | Snapshot `Status` saat sukses login                |
-| `wa_disconnected` | (no data) saat koneksi terputus                    |
-| `wa_logged_out`   | (no data) saat session di-clear                    |
-| `message_in`      | `{message, contact}` pesan masuk dari klien        |
-| `message_out`     | `{message, contact}` reply terkirim oleh agen lain |
+| Event             | Payload                                                     |
+| ----------------- | ----------------------------------------------------------- |
+| `qr`              | `{qr, qr_png}` saat ada QR baru                             |
+| `wa_connected`    | Snapshot `Status` saat sukses login                         |
+| `wa_disconnected` | (no data) saat koneksi terputus                             |
+| `wa_logged_out`   | (no data) saat session di-clear                             |
+| `message_in`      | `{message, contact}` pesan masuk dari klien                 |
+| `message_out`     | `{message, contact}` reply terkirim oleh agen lain          |
+| `history_synced`  | `{type, imported, skipped}` saat batch history sync selesai |
+| `read_receipt`    | `{contact_id, agent_id, message_ids}` saat agent mark read  |
+| `chat_presence`   | `{jid, state, media}` kontak sedang `composing` / `paused`  |
+| `presence`        | `{jid, unavailable, last_seen?}` kontak online/offline      |
 
 ### Contoh Request
 
