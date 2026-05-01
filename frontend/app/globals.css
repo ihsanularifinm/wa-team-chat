@@ -1,0 +1,53 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body,
+#__next {
+  height: 100%;
+}
+
+body {
+  @apply bg-wa-panel text-wa-text antialiased;
+}
+
+/* Custom scrollbar (Webkit) */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-thumb {
+  @apply bg-wa-divider rounded;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Bubble tail */
+.bubble-tail-out::before {
+  content: '';
+  position: absolute;
+  right: -7px;
+  top: 0;
+  width: 0;
+  height: 0;
+  border: 7px solid transparent;
+  border-left-color: #d9fdd3;
+  border-top-color: #d9fdd3;
+}
+.bubble-tail-in::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  top: 0;
+  width: 0;
+  height: 0;
+  border: 7px solid transparent;
+  border-right-color: #ffffff;
+  border-top-color: #ffffff;
+}
