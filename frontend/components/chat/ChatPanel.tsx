@@ -110,7 +110,7 @@ export function ChatPanel() {
 
 	async function toggleTag(tagId: string) {
 		if (!contact) return;
-		const has = contact.tags.some((t) => t.id === tagId);
+		const has = (contact.tags ?? []).some((t) => t.id === tagId);
 		try {
 			if (has) await contactsApi.detachTag(contact.id, tagId);
 			else await contactsApi.attachTag(contact.id, tagId);
@@ -155,7 +155,7 @@ export function ChatPanel() {
 								{tagsOrder.length === 0 && <div className="px-2 py-2 text-xs text-wa-subtext">Belum ada tag. Buat di /admin.</div>}
 								{tagsOrder.map((id) => {
 									const t = tagsById[id];
-									const has = contact.tags.some((x) => x.id === t.id);
+									const has = (contact.tags ?? []).some((x) => x.id === t.id);
 									return (
 										<button key={t.id} onClick={() => void toggleTag(t.id)} className="flex w-full items-center justify-between rounded px-2 py-1.5 text-sm hover:bg-wa-panel">
 											<span
@@ -179,9 +179,9 @@ export function ChatPanel() {
 			</div>
 
 			{/* Tag pills row */}
-			{contact.tags.length > 0 && (
+			{(contact.tags?.length ?? 0) > 0 && (
 				<div className="border-b border-wa-divider bg-white px-4 py-1.5">
-					<TagPills tags={contact.tags} max={20} />
+					<TagPills tags={contact.tags ?? []} max={20} />
 				</div>
 			)}
 

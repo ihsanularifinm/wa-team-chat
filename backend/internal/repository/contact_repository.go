@@ -330,6 +330,9 @@ func (r *contactRepo) scanOne(row pgx.Row) (*domain.Contact, error) {
 		}
 		return nil, err
 	}
+	// Selalu init slice supaya JSON keluar `[]` bukan `null`. Caller boleh
+	// hydrate via TagRepository.ListForContact tanpa khawatir nil deref.
+	c.Tags = []domain.Tag{}
 	return &c, nil
 }
 
@@ -342,5 +345,9 @@ func (r *contactRepo) scanOneRows(rows pgx.Rows) (*domain.Contact, error) {
 		&c.UnreadCountForMe,
 		&c.CreatedAt, &c.UpdatedAt,
 	)
-	return &c, err
+	if err != nil {
+		return nil, err
+	}
+	c.Tags = []domain.Tag{}
+	return &c, nil
 }
