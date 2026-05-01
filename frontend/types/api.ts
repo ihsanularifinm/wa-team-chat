@@ -57,6 +57,7 @@ export interface Message {
 	media_url?: string | null;
 	media_mime?: string | null;
 	participant_jid?: string | null;
+	participant_pushname?: string | null; // PushName WA participant (group live/history)
 	quoted_id?: string | null;
 	// Diisi via LEFT JOIN pada query repository (atau hydrated saat send):
 	sender_name?: string | null; // full_name agen (untuk outgoing) / null

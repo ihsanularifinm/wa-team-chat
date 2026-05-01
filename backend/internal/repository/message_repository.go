@@ -75,13 +75,14 @@ func (r *messageRepo) Insert(ctx context.Context, m *domain.Message) (bool, erro
 	const q = `
 		WITH ins AS (
 			INSERT INTO messages (
-				id, contact_id, wa_message_id, sender_id, participant_jid, is_from_me, message_type,
-				content, media_url, media_mime, quoted_id, read_by, delivery_status,
-				delivered_at, read_at, timestamp
+				id, contact_id, wa_message_id, sender_id, participant_jid, participant_pushname,
+				is_from_me, message_type, content, media_url, media_mime, quoted_id, read_by,
+				delivery_status, delivered_at, read_at, timestamp
 			)
 			VALUES (
-				COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7,
-				$8, $9, $10, $11, $12, $13, $14, $15, $16
+				COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6,
+				$7, $8, $9, $10, $11, $12, $13,
+				$14, $15, $16, $17
 			)
 			ON CONFLICT (wa_message_id) WHERE wa_message_id IS NOT NULL DO NOTHING
 			RETURNING id, created_at
@@ -99,6 +100,7 @@ func (r *messageRepo) Insert(ctx context.Context, m *domain.Message) (bool, erro
 		m.WAMessageID,
 		nullableUUIDPtr(m.SenderID),
 		m.ParticipantJID,
+		m.ParticipantPushName,
 		m.IsFromMe,
 		m.MessageType,
 		m.Content,
@@ -142,7 +144,7 @@ func (r *messageRepo) UpdateDeliveryStatus(ctx context.Context, waMsgID, status 
 			END
 		WHERE m.wa_message_id = $1
 		RETURNING
-			m.id, m.contact_id, m.wa_message_id, m.sender_id, m.participant_jid,
+			m.id, m.contact_id, m.wa_message_id, m.sender_id, m.participant_jid, m.participant_pushname,
 			m.is_from_me, m.message_type, m.content, m.media_url, m.media_mime,
 			m.quoted_id, m.read_by, m.delivery_status, m.delivered_at, m.read_at,
 			m.timestamp, m.created_at`
@@ -150,7 +152,7 @@ func (r *messageRepo) UpdateDeliveryStatus(ctx context.Context, waMsgID, status 
 	row := r.pool.QueryRow(ctx, q, waMsgID, status, ts)
 	var m domain.Message
 	if err := row.Scan(
-		&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID,
+		&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID, &m.ParticipantPushName,
 		&m.IsFromMe, &m.MessageType, &m.Content, &m.MediaURL, &m.MediaMime,
 		&m.QuotedID, &m.ReadBy, &m.DeliveryStatus, &m.DeliveredAt, &m.ReadAt,
 		&m.Timestamp, &m.CreatedAt,
@@ -187,13 +189,13 @@ func (r *messageRepo) FindIDByWAID(ctx context.Context, waMsgID string) (uuid.UU
 func (r *messageRepo) FindByID(ctx context.Context, id uuid.UUID) (*domain.Message, error) {
 	const q = `
 		SELECT
-			id, contact_id, wa_message_id, sender_id, participant_jid, is_from_me,
-			message_type, content, media_url, media_mime, quoted_id, read_by,
+			id, contact_id, wa_message_id, sender_id, participant_jid, participant_pushname,
+			is_from_me, message_type, content, media_url, media_mime, quoted_id, read_by,
 			delivery_status, delivered_at, read_at, timestamp, created_at
 		FROM messages WHERE id = $1`
 	var m domain.Message
 	err := r.pool.QueryRow(ctx, q, id).Scan(
-		&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID,
+		&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID, &m.ParticipantPushName,
 		&m.IsFromMe, &m.MessageType, &m.Content, &m.MediaURL, &m.MediaMime,
 		&m.QuotedID, &m.ReadBy, &m.DeliveryStatus, &m.DeliveredAt, &m.ReadAt,
 		&m.Timestamp, &m.CreatedAt,
@@ -250,7 +252,7 @@ func (r *messageRepo) ListByContact(ctx context.Context, contactID uuid.UUID, li
 
 	const q = `
 		SELECT
-			m.id, m.contact_id, m.wa_message_id, m.sender_id, m.participant_jid,
+			m.id, m.contact_id, m.wa_message_id, m.sender_id, m.participant_jid, m.participant_pushname,
 			m.is_from_me, m.message_type, m.content, m.media_url, m.media_mime,
 			m.quoted_id, m.read_by, m.delivery_status, m.delivered_at, m.read_at,
 			m.timestamp, m.created_at,
@@ -273,7 +275,7 @@ func (r *messageRepo) ListByContact(ctx context.Context, contactID uuid.UUID, li
 	for rows.Next() {
 		var m domain.Message
 		if err := rows.Scan(
-			&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID,
+			&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID, &m.ParticipantPushName,
 			&m.IsFromMe, &m.MessageType, &m.Content, &m.MediaURL, &m.MediaMime,
 			&m.QuotedID, &m.ReadBy, &m.DeliveryStatus, &m.DeliveredAt, &m.ReadAt,
 			&m.Timestamp, &m.CreatedAt,

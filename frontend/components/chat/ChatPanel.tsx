@@ -192,7 +192,7 @@ export function ChatPanel() {
 				) : (
 					messages.map((m) => (
 						<div key={m.id} onDoubleClick={() => setReplyTo(m)} title="Double-click untuk reply" className="cursor-pointer">
-							<MessageBubble message={m} showSender={contact.is_group && !m.is_from_me} senderName={m.participant_jid ? jidToPhone(m.participant_jid) : undefined} />
+							<MessageBubble message={m} showSender={contact.is_group && !m.is_from_me} senderName={m.participant_pushname?.trim() || (m.participant_jid ? jidToPhone(m.participant_jid) : undefined)} />
 						</div>
 					))
 				)}

@@ -225,6 +225,11 @@ func (h *MessageHandler) OnHistorySync(ctx context.Context, evt *events.HistoryS
 						msg.ParticipantJID = &p
 					}
 				}
+				// PushName di WebMessageInfo (history) adalah nama profile WA
+				// participant — dipakai frontend untuk render label sender group.
+				if pn := webMsg.GetPushName(); pn != "" {
+					msg.ParticipantPushName = &pn
+				}
 			}
 			msg.QuotedID = h.resolveQuotedID(ctx, webMsg.GetMessage())
 
@@ -321,6 +326,11 @@ func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 		return
 	}
 	msg.ParticipantJID = participantJID
+	// Simpan PushName participant ke row message supaya UI group chat
+	// bisa tampilkan nama profil WA pengirim (bukan cuma nomor).
+	if isGroup && pushName != "" {
+		msg.ParticipantPushName = &pushName
+	}
 	msg.QuotedID = h.resolveQuotedID(ctx, evt.Message)
 
 	// Download media untuk pesan live (best-effort).

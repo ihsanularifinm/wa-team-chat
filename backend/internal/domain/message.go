@@ -34,11 +34,12 @@ const (
 //                 Frontend menampilkan badge "Unread" bila agen yang login
 //                 BELUM ada di dalam array ini.
 type Message struct {
-	ID             uuid.UUID  `json:"id"`
-	ContactID      uuid.UUID  `json:"contact_id"`
-	WAMessageID    *string    `json:"wa_message_id,omitempty"`
-	SenderID       *uuid.UUID `json:"sender_id,omitempty"`
-	ParticipantJID *string    `json:"participant_jid,omitempty"` // hanya untuk group
+	ID                  uuid.UUID  `json:"id"`
+	ContactID           uuid.UUID  `json:"contact_id"`
+	WAMessageID         *string    `json:"wa_message_id,omitempty"`
+	SenderID            *uuid.UUID `json:"sender_id,omitempty"`
+	ParticipantJID      *string    `json:"participant_jid,omitempty"`      // hanya untuk group
+	ParticipantPushName *string    `json:"participant_pushname,omitempty"` // PushName WA participant (group)
 	IsFromMe       bool       `json:"is_from_me"`
 	MessageType    string     `json:"message_type"`
 	Content        *string    `json:"content,omitempty"`

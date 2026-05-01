@@ -95,8 +95,6 @@ export function MessageBubble({ message, showSender, senderName }: MessageBubble
 	return (
 		<div className={cn('flex animate-fade-in', isOut ? 'justify-end' : 'justify-start')}>
 			<div className={cn('relative max-w-[70%] rounded-lg px-3 py-2 shadow-sm', isOut ? 'bg-wa-bubble-out' : 'bg-wa-bubble-in')}>
-				{labelText && <div className={cn('mb-1 text-xs font-medium', isOut ? 'text-emerald-700' : 'text-wa-accent')}>{labelText}</div>}
-
 				<QuotedPreview message={message} />
 
 				{hasMedia && (
@@ -107,9 +105,14 @@ export function MessageBubble({ message, showSender, senderName }: MessageBubble
 
 				{text && <div className="whitespace-pre-wrap break-words text-sm">{text}</div>}
 
-				<div className="ml-2 mt-1 flex items-center justify-end gap-1 text-[10px] text-wa-subtext">
-					<span>{formatChatTime(message.timestamp)}</span>
-					{isOut && <DeliveryIcon status={message.delivery_status} />}
+				{/* Footer: sender label (kiri) + timestamp & delivery (kanan).
+				    Font kecil & subtle — sejajar konvensi WhatsApp Web meta line. */}
+				<div className="mt-1 flex items-center gap-2 text-[9px] text-wa-subtext">
+					{labelText ? <span className="max-w-[60%] truncate">{labelText}</span> : <span className="flex-1" />}
+					<div className={cn('flex items-center gap-1', labelText ? 'ml-auto' : '')}>
+						<span>{formatChatTime(message.timestamp)}</span>
+						{isOut && <DeliveryIcon status={message.delivery_status} />}
+					</div>
 				</div>
 			</div>
 		</div>
