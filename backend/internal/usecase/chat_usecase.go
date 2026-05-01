@@ -228,12 +228,16 @@ func (u *ChatUseCase) SendTyping(ctx context.Context, contactID uuid.UUID, compo
 
 // SendText mengirim pesan teks ke kontak tertentu atas nama agen yang sedang login.
 //
+// agentName & agentUsername diisi caller (handler) dari JWT claims untuk
+// di-denormalize ke msg.SenderName & SenderUsername — ini supaya frontend
+// agent lain langsung tahu siapa yang reply tanpa extra lookup.
+//
 // Flow:
 //  1. Lookup contact (cek ada + ambil JID)
 //  2. Kirim via whatsmeow (Manager.SendText)
 //  3. Simpan pesan ke DB sebagai is_from_me=true, sender_id=agentID
-//  4. Broadcast "message_out" via notifier
-func (u *ChatUseCase) SendText(ctx context.Context, agentID, contactID uuid.UUID, text string, quotedID *uuid.UUID) (*domain.Message, error) {
+//  4. Broadcast "message_out" via notifier dengan sender_name terisi
+func (u *ChatUseCase) SendText(ctx context.Context, agentID uuid.UUID, agentName, agentUsername string, contactID uuid.UUID, text string, quotedID *uuid.UUID) (*domain.Message, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, errors.New("text wajib diisi")
@@ -272,6 +276,10 @@ func (u *ChatUseCase) SendText(ctx context.Context, agentID, contactID uuid.UUID
 	if _, err := u.messages.Insert(ctx, msg); err != nil {
 		return nil, err
 	}
+
+	// Hydrate denormalized fields supaya event WS langsung lengkap.
+	msg.SenderName = ptrIfNotEmpty(agentName)
+	msg.SenderUsername = ptrIfNotEmpty(agentUsername)
 
 	u.notifier.Notify("message_out", map[string]any{
 		"message": msg,
@@ -336,7 +344,9 @@ func (u *ChatUseCase) resolveQuote(ctx context.Context, contact *domain.Contact,
 //  5. Broadcast "message_out"
 func (u *ChatUseCase) SendMedia(
 	ctx context.Context,
-	agentID, contactID uuid.UUID,
+	agentID uuid.UUID,
+	agentName, agentUsername string,
+	contactID uuid.UUID,
 	data []byte,
 	mime, filename, caption string,
 	quotedID *uuid.UUID,
@@ -395,6 +405,9 @@ func (u *ChatUseCase) SendMedia(
 	if _, err := u.messages.Insert(ctx, msg); err != nil {
 		return nil, err
 	}
+
+	msg.SenderName = ptrIfNotEmpty(agentName)
+	msg.SenderUsername = ptrIfNotEmpty(agentUsername)
 
 	u.notifier.Notify("message_out", map[string]any{
 		"message": msg,

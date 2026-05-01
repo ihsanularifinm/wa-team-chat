@@ -84,10 +84,18 @@ export function MessageBubble({ message, showSender, senderName }: MessageBubble
 	const hasMedia = message.message_type !== 'text' && !!message.media_url;
 	const text = hasMedia ? (message.message_type === 'document' ? (message.content && message.content.length > 50 ? message.content : null) : message.content) : message.content;
 
+	// Label pengirim:
+	// - Outgoing  : nama agen yang membalas (shared inbox attribution).
+	//               Null = pesan terkirim sebelum integrasi / dari HP langsung.
+	// - Incoming  : kalau di group, tampilkan participant (caller pass via prop).
+	const outgoingSender = isOut ? message.sender_name || message.sender_username || null : null;
+	const incomingSender = !isOut && showSender ? (senderName ?? null) : null;
+	const labelText = outgoingSender ?? incomingSender;
+
 	return (
 		<div className={cn('flex animate-fade-in', isOut ? 'justify-end' : 'justify-start')}>
 			<div className={cn('relative max-w-[70%] rounded-lg px-3 py-2 shadow-sm', isOut ? 'bg-wa-bubble-out' : 'bg-wa-bubble-in')}>
-				{showSender && !isOut && senderName && <div className="mb-1 text-xs font-medium text-wa-accent">{senderName}</div>}
+				{labelText && <div className={cn('mb-1 text-xs font-medium', isOut ? 'text-emerald-700' : 'text-wa-accent')}>{labelText}</div>}
 
 				<QuotedPreview message={message} />
 

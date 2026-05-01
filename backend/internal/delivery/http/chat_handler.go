@@ -323,7 +323,7 @@ func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	msg, err := h.uc.SendText(r.Context(), claims.UserID, cid, body.Text, quotedID)
+	msg, err := h.uc.SendText(r.Context(), claims.UserID, claims.FullName, claims.Username, cid, body.Text, quotedID)
 	if err != nil {
 		if errors.Is(err, repository.ErrContactNotFound) {
 			writeError(w, http.StatusNotFound, "contact not found")
@@ -393,7 +393,7 @@ func (h *ChatHandler) SendMedia(w http.ResponseWriter, r *http.Request) {
 		quotedID = &parsed
 	}
 
-	msg, err := h.uc.SendMedia(r.Context(), claims.UserID, cid, data, mime, filename, caption, quotedID)
+	msg, err := h.uc.SendMedia(r.Context(), claims.UserID, claims.FullName, claims.Username, cid, data, mime, filename, caption, quotedID)
 	if err != nil {
 		if errors.Is(err, repository.ErrContactNotFound) {
 			writeError(w, http.StatusNotFound, "contact not found")

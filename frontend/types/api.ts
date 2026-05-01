@@ -4,149 +4,151 @@
 export type Role = 'admin' | 'agent';
 
 export interface User {
-  id: string;
-  username: string;
-  full_name: string;
-  role: Role;
-  is_active: boolean;
-  created_at: string;
-  updated_at: string;
+	id: string;
+	username: string;
+	full_name: string;
+	role: Role;
+	is_active: boolean;
+	created_at: string;
+	updated_at: string;
 }
 
 export interface LoginResponse {
-  token: string;
-  expires_at: string;
-  user: User;
+	token: string;
+	expires_at: string;
+	user: User;
 }
 
 export interface Tag {
-  id: string;
-  name: string;
-  color: string;
-  created_at: string;
+	id: string;
+	name: string;
+	color: string;
+	created_at: string;
 }
 
 export interface Contact {
-  id: string;
-  jid: string;
-  is_group: boolean;
-  phone?: string | null;
-  name?: string | null;
-  push_name?: string | null;
-  avatar_url?: string | null;
-  last_seen_at?: string | null;
-  assigned_agent_id?: string | null;
-  assigned_at?: string | null;
-  unread_count_for_me: number;
-  tags: Tag[];
-  created_at: string;
-  updated_at: string;
+	id: string;
+	jid: string;
+	is_group: boolean;
+	phone?: string | null;
+	name?: string | null;
+	push_name?: string | null;
+	avatar_url?: string | null;
+	last_seen_at?: string | null;
+	assigned_agent_id?: string | null;
+	assigned_at?: string | null;
+	unread_count_for_me: number;
+	tags: Tag[];
+	created_at: string;
+	updated_at: string;
 }
 
 export type MessageType = 'text' | 'image' | 'audio' | 'video' | 'document' | 'sticker';
 export type DeliveryStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'played' | 'failed';
 
 export interface Message {
-  id: string;
-  contact_id: string;
-  wa_message_id?: string | null;
-  sender_id?: string | null;
-  is_from_me: boolean;
-  message_type: MessageType;
-  content?: string | null;
-  media_url?: string | null;
-  media_mime?: string | null;
-  participant_jid?: string | null;
-  quoted_id?: string | null;
-  // Diisi via LEFT JOIN pada query repository:
-  quoted_content?: string | null;
-  quoted_message_type?: MessageType | null;
-  quoted_is_from_me?: boolean | null;
-  read_by: string[];
-  delivery_status: DeliveryStatus;
-  delivered_at?: string | null;
-  read_at?: string | null;
-  timestamp: string;
-  created_at: string;
+	id: string;
+	contact_id: string;
+	wa_message_id?: string | null;
+	sender_id?: string | null;
+	is_from_me: boolean;
+	message_type: MessageType;
+	content?: string | null;
+	media_url?: string | null;
+	media_mime?: string | null;
+	participant_jid?: string | null;
+	quoted_id?: string | null;
+	// Diisi via LEFT JOIN pada query repository (atau hydrated saat send):
+	sender_name?: string | null; // full_name agen (untuk outgoing) / null
+	sender_username?: string | null; // username agen
+	quoted_content?: string | null;
+	quoted_message_type?: MessageType | null;
+	quoted_is_from_me?: boolean | null;
+	read_by: string[];
+	delivery_status: DeliveryStatus;
+	delivered_at?: string | null;
+	read_at?: string | null;
+	timestamp: string;
+	created_at: string;
 }
 
 // Generic envelope dari handler writeOK / writeError
 export interface APIError {
-  error: string;
+	error: string;
 }
 
 export interface Paginated<T> {
-  items: T[];
-  total?: number;
-  limit: number;
-  offset: number;
+	items: T[];
+	total?: number;
+	limit: number;
+	offset: number;
 }
 
 export interface ContactListResponse extends Paginated<Contact> {
-  filter: 'all' | 'mine' | 'unassigned';
-  q?: string;
-  tags?: string[];
+	filter: 'all' | 'mine' | 'unassigned';
+	q?: string;
+	tags?: string[];
 }
 
 export interface MessageListResponse {
-  items: Message[];
-  limit: number;
-  offset: number;
+	items: Message[];
+	limit: number;
+	offset: number;
 }
 
 // WhatsApp connection state
 export type WAState = 'disconnected' | 'qr' | 'connecting' | 'connected';
 
 export interface WAStatus {
-  state: WAState;
-  jid?: string;
-  push_name?: string;
-  platform?: string;
-  connected_at?: string;
+	state: WAState;
+	jid?: string;
+	push_name?: string;
+	platform?: string;
+	connected_at?: string;
 }
 
 export interface WAQR {
-  qr: string;
-  qr_png: string; // data:image/png;base64,...
+	qr: string;
+	qr_png: string; // data:image/png;base64,...
 }
 
 // ---------- WebSocket events ----------
 
 export type WSEvent =
-  | { type: 'qr'; data: WAQR }
-  | { type: 'wa_connected'; data: WAStatus }
-  | { type: 'wa_disconnected'; data?: unknown }
-  | { type: 'wa_logged_out'; data?: unknown }
-  | { type: 'message_in'; data: { message: Message; contact: Contact } }
-  | { type: 'message_out'; data: { message: Message; contact: Contact } }
-  | { type: 'contact_updated'; data: Contact }
-  | { type: 'history_synced'; data: { type: string; imported: number; skipped: number } }
-  | {
-      type: 'read_receipt';
-      data: { contact_id: string; agent_id: string; message_ids: string[] };
-    }
-  | { type: 'chat_presence'; data: { jid: string; state: string; media?: string } }
-  | { type: 'presence'; data: { jid: string; unavailable: boolean; last_seen?: string } }
-  | {
-      type: 'delivery_status';
-      data: { message_ids: string[]; status: DeliveryStatus; timestamp: string };
-    }
-  | {
-      type: 'contact_assigned';
-      data: {
-        contact_id: string;
-        assigned_agent_id?: string | null;
-        assigned_at?: string | null;
-        by: string;
-      };
-    }
-  | {
-      type: 'tag_changed';
-      data: { action: 'create' | 'delete'; tag?: Tag; tag_id?: string };
-    }
-  | {
-      type: 'contact_tag_changed';
-      data: { contact_id: string; tag_id: string; action: 'attach' | 'detach' };
-    };
+	| { type: 'qr'; data: WAQR }
+	| { type: 'wa_connected'; data: WAStatus }
+	| { type: 'wa_disconnected'; data?: unknown }
+	| { type: 'wa_logged_out'; data?: unknown }
+	| { type: 'message_in'; data: { message: Message; contact: Contact } }
+	| { type: 'message_out'; data: { message: Message; contact: Contact } }
+	| { type: 'contact_updated'; data: Contact }
+	| { type: 'history_synced'; data: { type: string; imported: number; skipped: number } }
+	| {
+			type: 'read_receipt';
+			data: { contact_id: string; agent_id: string; message_ids: string[] };
+	  }
+	| { type: 'chat_presence'; data: { jid: string; state: string; media?: string } }
+	| { type: 'presence'; data: { jid: string; unavailable: boolean; last_seen?: string } }
+	| {
+			type: 'delivery_status';
+			data: { message_ids: string[]; status: DeliveryStatus; timestamp: string };
+	  }
+	| {
+			type: 'contact_assigned';
+			data: {
+				contact_id: string;
+				assigned_agent_id?: string | null;
+				assigned_at?: string | null;
+				by: string;
+			};
+	  }
+	| {
+			type: 'tag_changed';
+			data: { action: 'create' | 'delete'; tag?: Tag; tag_id?: string };
+	  }
+	| {
+			type: 'contact_tag_changed';
+			data: { contact_id: string; tag_id: string; action: 'attach' | 'detach' };
+	  };
 
 export type WSEventType = WSEvent['type'];
