@@ -139,16 +139,22 @@ func (h *MessageHandler) OnHistorySync(ctx context.Context, evt *events.HistoryS
 		return
 	}
 	data := evt.Data
+	syncType := data.GetSyncType().String()
+	convCount := len(data.GetConversations())
+	log.Printf("[whatsapp] history sync received: type=%s conversations=%d",
+		syncType, convCount)
+
 	switch data.GetSyncType() {
 	case waHistorySync.HistorySync_FULL,
 		waHistorySync.HistorySync_RECENT,
 		waHistorySync.HistorySync_INITIAL_BOOTSTRAP:
 		// proses
 	default:
+		log.Printf("[whatsapp] history sync skipped (type %s tidak relevan)", syncType)
 		return
 	}
 
-	var imported, skipped int
+	var imported, skipped, failed int
 	for _, conv := range data.GetConversations() {
 		if conv == nil {
 			continue
@@ -187,6 +193,12 @@ func (h *MessageHandler) OnHistorySync(ctx context.Context, evt *events.HistoryS
 			continue
 		}
 
+		// Best-effort fetch avatar untuk kontak history yang belum punya foto.
+		// Async supaya proses sync tetap cepat (~1 goroutine per kontak baru).
+		if contact.AvatarURL == nil {
+			go h.fetchAvatarAsync(contact.ID, contact.JID)
+		}
+
 		for _, hsMsg := range conv.GetMessages() {
 			webMsg := hsMsg.GetMessage()
 			if webMsg == nil || webMsg.GetMessage() == nil || webMsg.GetKey() == nil {
@@ -219,6 +231,7 @@ func (h *MessageHandler) OnHistorySync(ctx context.Context, evt *events.HistoryS
 			inserted, err := h.messages.Insert(ctx, msg)
 			if err != nil {
 				log.Printf("[whatsapp] history: insert msg (%s) failed: %v", *msg.WAMessageID, err)
+				failed++
 				continue
 			}
 			if inserted {
@@ -229,11 +242,11 @@ func (h *MessageHandler) OnHistorySync(ctx context.Context, evt *events.HistoryS
 		}
 	}
 
-	if imported > 0 || skipped > 0 {
-		log.Printf("[whatsapp] history sync (%s): imported=%d, skipped/dup=%d",
-			data.GetSyncType().String(), imported, skipped)
+	log.Printf("[whatsapp] history sync done (%s): imported=%d skipped/dup=%d failed=%d",
+		syncType, imported, skipped, failed)
+	if imported > 0 {
 		h.notifier.Notify("history_synced", map[string]any{
-			"type":     data.GetSyncType().String(),
+			"type":     syncType,
 			"imported": imported,
 			"skipped":  skipped,
 		})

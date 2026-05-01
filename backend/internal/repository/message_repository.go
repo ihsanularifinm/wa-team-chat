@@ -64,6 +64,14 @@ func (r *messageRepo) Insert(ctx context.Context, m *domain.Message) (bool, erro
 		}
 	}
 
+	// Index uq_messages_wa_id adalah PARTIAL unique (WHERE wa_message_id IS NOT
+	// NULL). Postgres butuh predicate yang sama persis di ON CONFLICT supaya
+	// arbiter index ter-infer. Tanpa ini: ERROR 42P10 "no unique or exclusion
+	// constraint matching the ON CONFLICT specification".
+	//
+	// Kalau wa_message_id IS NULL (mis. echo internal), ON CONFLICT predicate
+	// tidak match sehingga clause diabaikan dan INSERT lanjut normal — sub-query
+	// kedua juga aman karena `wa_message_id = NULL` selalu false.
 	const q = `
 		WITH ins AS (
 			INSERT INTO messages (
@@ -75,7 +83,7 @@ func (r *messageRepo) Insert(ctx context.Context, m *domain.Message) (bool, erro
 				COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7,
 				$8, $9, $10, $11, $12, $13, $14, $15, $16
 			)
-			ON CONFLICT (wa_message_id) DO NOTHING
+			ON CONFLICT (wa_message_id) WHERE wa_message_id IS NOT NULL DO NOTHING
 			RETURNING id, created_at
 		)
 		SELECT id, created_at, TRUE  AS inserted FROM ins
