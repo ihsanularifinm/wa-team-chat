@@ -14,7 +14,9 @@ const (
 	EventChatPresence   = "chat_presence"   // kontak sedang typing/paused
 	EventPresence       = "presence"        // kontak online/offline (last seen)
 	EventDeliveryStatus = "delivery_status" // delivery / read receipt untuk pesan outgoing
-	EventContactAssign  = "contact_assigned" // assignment agent berubah (claim/release/admin set)
+	EventContactAssign  = "contact_assigned"     // assignment agent berubah (claim/release/admin set)
+	EventTagChanged     = "tag_changed"          // tag global di-create / delete
+	EventContactTag     = "contact_tag_changed"  // tag di-attach / detach ke contact
 )
 
 // Event adalah envelope untuk semua broadcast WebSocket.

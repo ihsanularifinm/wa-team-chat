@@ -20,6 +20,7 @@ import (
 type ChatUseCase struct {
 	contacts repository.ContactRepository
 	messages repository.MessageRepository
+	tags     repository.TagRepository
 	wa       *whatsapp.Manager
 	media    *whatsapp.MediaDownloader // untuk save file outgoing ke disk lokal
 	notifier whatsapp.Notifier
@@ -27,9 +28,11 @@ type ChatUseCase struct {
 
 // NewChatUseCase membuat instance baru.
 // wa, media & notifier boleh nil saat write tidak diperlukan (mis. unit test read-only).
+// tags boleh nil; kalau nil, fungsi terkait tag akan return error.
 func NewChatUseCase(
 	c repository.ContactRepository,
 	m repository.MessageRepository,
+	tags repository.TagRepository,
 	wa *whatsapp.Manager,
 	media *whatsapp.MediaDownloader,
 	notifier whatsapp.Notifier,
@@ -37,7 +40,7 @@ func NewChatUseCase(
 	if notifier == nil {
 		notifier = noopNotifier{}
 	}
-	return &ChatUseCase{contacts: c, messages: m, wa: wa, media: media, notifier: notifier}
+	return &ChatUseCase{contacts: c, messages: m, tags: tags, wa: wa, media: media, notifier: notifier}
 }
 
 // noopNotifier dipakai default kalau caller tidak pass notifier.
@@ -46,21 +49,83 @@ type noopNotifier struct{}
 func (noopNotifier) Notify(string, interface{}) {}
 
 // ListContacts mengembalikan paginated contacts (urut last_seen).
-// `agentID` dipakai untuk hitung unread_count_for_me; `filter` membatasi result
-// ke kontak milik agent ini / unassigned / semua (lihat repository.ContactFilter).
+// Lihat repository.ContactListOpts untuk semua filter yang didukung.
+// `tagNames` di-resolve ke tag IDs dulu (case-insensitive). Tag yang tidak
+// ada dilewatkan; kalau semua nama tidak match, return empty (zero results).
 func (u *ChatUseCase) ListContacts(
 	ctx context.Context,
 	agentID uuid.UUID,
 	filter repository.ContactFilter,
+	query string,
+	tagNames []string,
 	limit, offset int,
 ) ([]*domain.Contact, int, error) {
-	return u.contacts.List(ctx, agentID, filter, limit, offset)
+	opts := repository.ContactListOpts{
+		AgentID: agentID,
+		Filter:  filter,
+		Query:   query,
+		Limit:   limit,
+		Offset:  offset,
+	}
+	if len(tagNames) > 0 && u.tags != nil {
+		ids, err := u.tags.ResolveByNames(ctx, tagNames)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(ids) == 0 {
+			// Tag filter dipasang tapi tidak ada nama yang match — hasil pasti kosong.
+			return []*domain.Contact{}, 0, nil
+		}
+		opts.TagIDs = ids
+	}
+	return u.contacts.List(ctx, opts)
 }
 
 // GetContact mengembalikan detail satu contact (dengan unread_count_for_me
-// dihitung untuk agentID yang dipass).
+// dihitung untuk agentID yang dipass; Tags di-hydrate kalau tags repo tersedia).
 func (u *ChatUseCase) GetContact(ctx context.Context, id, agentID uuid.UUID) (*domain.Contact, error) {
-	return u.contacts.FindByID(ctx, id, agentID)
+	c, err := u.contacts.FindByID(ctx, id, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if u.tags != nil {
+		if tags, terr := u.tags.ListForContact(ctx, c.ID); terr == nil {
+			c.Tags = tags
+		}
+	}
+	return c, nil
+}
+
+// AttachTag pasang tag ke kontak.
+func (u *ChatUseCase) AttachTag(ctx context.Context, contactID, tagID uuid.UUID) error {
+	if u.tags == nil {
+		return errors.New("tag repository belum di-inject")
+	}
+	if err := u.tags.AttachToContact(ctx, contactID, tagID); err != nil {
+		return err
+	}
+	u.notifier.Notify("contact_tag_changed", map[string]any{
+		"contact_id": contactID,
+		"tag_id":     tagID,
+		"action":     "attach",
+	})
+	return nil
+}
+
+// DetachTag lepas tag dari kontak.
+func (u *ChatUseCase) DetachTag(ctx context.Context, contactID, tagID uuid.UUID) error {
+	if u.tags == nil {
+		return errors.New("tag repository belum di-inject")
+	}
+	if err := u.tags.DetachFromContact(ctx, contactID, tagID); err != nil {
+		return err
+	}
+	u.notifier.Notify("contact_tag_changed", map[string]any{
+		"contact_id": contactID,
+		"tag_id":     tagID,
+		"action":     "detach",
+	})
+	return nil
 }
 
 // AssignContact set assigned_agent_id pada kontak.

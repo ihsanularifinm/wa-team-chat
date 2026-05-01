@@ -16,6 +16,7 @@ type RouterDeps struct {
 	AuthHandler     *AuthHandler
 	WhatsAppHandler *WhatsAppHandler
 	ChatHandler     *ChatHandler
+	TagHandler      *TagHandler
 	MediaHandler    *MediaHandler
 	WSHandler       *WSHandler
 	JWTManager      *jwt.Manager
@@ -91,7 +92,17 @@ func NewRouter(deps RouterDeps) http.Handler {
 			p.Post("/contacts/{id}/claim", deps.ChatHandler.ClaimContact)
 			p.Post("/contacts/{id}/release", deps.ChatHandler.ReleaseContact)
 			p.Post("/contacts/{id}/assign", deps.ChatHandler.AssignContact)
+			p.Post("/contacts/{id}/tags", deps.ChatHandler.AttachTag)
+			p.Delete("/contacts/{id}/tags/{tag_id}", deps.ChatHandler.DetachTag)
 			p.Post("/messages/{id}/read", deps.ChatHandler.MarkRead)
+
+			// ----- Tags (CRUD) -----
+			p.Get("/tags", deps.TagHandler.List)
+			p.Group(func(ar chi.Router) {
+				ar.Use(RequireAdmin)
+				ar.Post("/tags", deps.TagHandler.Create)
+				ar.Delete("/tags/{id}", deps.TagHandler.Delete)
+			})
 
 			// ----- Media file (auth required) -----
 			p.Get("/media/*", deps.MediaHandler.Serve)

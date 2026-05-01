@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -39,9 +40,11 @@ func NewChatHandler(uc *usecase.ChatUseCase) *ChatHandler {
 	return &ChatHandler{uc: uc}
 }
 
-// ListContacts: GET /api/contacts?limit=50&offset=0&filter=mine|unassigned|all
+// ListContacts: GET /api/contacts?limit=50&offset=0&filter=mine|unassigned|all&q=text&tags=name1,name2
 // Default filter = `all`. `unread_count_for_me` di setiap item dihitung untuk
-// agent yang sedang login.
+// agent yang sedang login. `q` matching case-insensitive substring di name,
+// push_name, phone, jid. `tags` adalah CSV nama tag (intersect: kontak harus
+// punya semua tag yang di-list).
 func (h *ChatHandler) ListContacts(w http.ResponseWriter, r *http.Request) {
 	claims, ok := ClaimsFromContext(r.Context())
 	if !ok {
@@ -50,7 +53,10 @@ func (h *ChatHandler) ListContacts(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, offset := paginationFromQuery(r)
 	filter := parseContactFilter(r.URL.Query().Get("filter"))
-	items, total, err := h.uc.ListContacts(r.Context(), claims.UserID, filter, limit, offset)
+	query := r.URL.Query().Get("q")
+	tagNames := splitCSV(r.URL.Query().Get("tags"))
+
+	items, total, err := h.uc.ListContacts(r.Context(), claims.UserID, filter, query, tagNames, limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -61,7 +67,79 @@ func (h *ChatHandler) ListContacts(w http.ResponseWriter, r *http.Request) {
 		"limit":  limit,
 		"offset": offset,
 		"filter": string(filter),
+		"q":      query,
+		"tags":   tagNames,
 	})
+}
+
+// splitCSV memecah string CSV jadi slice non-empty trimmed.
+func splitCSV(s string) []string {
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// AttachTag: POST /api/contacts/{id}/tags
+// Body: {"tag_id": "<UUID>"}
+func (h *ChatHandler) AttachTag(w http.ResponseWriter, r *http.Request) {
+	if _, ok := ClaimsFromContext(r.Context()); !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+	cid, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+	var body struct {
+		TagID string `json:"tag_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	tagID, err := uuid.Parse(body.TagID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "tag_id bukan UUID valid")
+		return
+	}
+	if err := h.uc.AttachTag(r.Context(), cid, tagID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]string{"message": "attached"})
+}
+
+// DetachTag: DELETE /api/contacts/{id}/tags/{tag_id}
+func (h *ChatHandler) DetachTag(w http.ResponseWriter, r *http.Request) {
+	if _, ok := ClaimsFromContext(r.Context()); !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+	cid, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+	tagID, err := uuid.Parse(chi.URLParam(r, "tag_id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid tag id")
+		return
+	}
+	if err := h.uc.DetachTag(r.Context(), cid, tagID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]string{"message": "detached"})
 }
 
 // parseContactFilter mengubah query string ke ContactFilter; nilai tak dikenal

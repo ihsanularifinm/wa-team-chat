@@ -50,6 +50,7 @@ func main() {
 	userRepo := repository.NewUserRepository(pool)
 	contactRepo := repository.NewContactRepository(pool)
 	messageRepo := repository.NewMessageRepository(pool)
+	tagRepo := repository.NewTagRepository(pool)
 
 	// 4. Auth (JWT) usecase + seed admin
 	jwtMgr := jwt.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
@@ -91,8 +92,9 @@ func main() {
 	waHandler.SetNotifier(hub)
 
 	// 7. Use cases (chat butuh wa manager + hub untuk send + broadcast)
-	chatUC := usecase.NewChatUseCase(contactRepo, messageRepo, waManager, media, hub)
+	chatUC := usecase.NewChatUseCase(contactRepo, messageRepo, tagRepo, waManager, media, hub)
 	whatsappUC := usecase.NewWhatsAppUseCase(waManager)
+	tagUC := usecase.NewTagUseCase(tagRepo, hub)
 
 	// 8. HTTP handlers
 	mediaHandler, err := httpDelivery.NewMediaHandler(cfg.UploadsDir)
@@ -104,6 +106,7 @@ func main() {
 		AuthHandler:     httpDelivery.NewAuthHandler(authUC),
 		WhatsAppHandler: httpDelivery.NewWhatsAppHandler(whatsappUC),
 		ChatHandler:     httpDelivery.NewChatHandler(chatUC),
+		TagHandler:      httpDelivery.NewTagHandler(tagUC),
 		MediaHandler:    mediaHandler,
 		WSHandler:       httpDelivery.NewWSHandler(hub, jwtMgr, cfg.CORSOrigins),
 		JWTManager:      jwtMgr,

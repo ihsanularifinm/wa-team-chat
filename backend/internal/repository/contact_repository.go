@@ -30,16 +30,31 @@ const (
 	ContactFilterUnassigned ContactFilter = "unassigned"
 )
 
+// ContactListOpts agregat parameter untuk List supaya signature stabil saat
+// future filter ditambahkan.
+type ContactListOpts struct {
+	AgentID uuid.UUID     // hitung unread_count_for_me; uuid.Nil = skip
+	Filter  ContactFilter // assignment filter
+	Query   string        // search query (case-insensitive substring di name/push_name/phone/jid)
+	TagIDs  []uuid.UUID   // intersect: kontak harus punya SEMUA tag IDs ini
+	Limit   int
+	Offset  int
+}
+
 // ContactRepository adalah kontrak akses data contact.
 //
 // Query read (List/FindByID/FindByJID) menerima `agentID` untuk menghitung
 // `unread_count_for_me` (jumlah pesan incoming yang belum dibaca oleh agent
 // tersebut). Pass uuid.Nil jika tidak butuh — counter akan 0.
+//
+// Tags TIDAK di-load otomatis di List (terlalu mahal). Caller yang butuh
+// daftar tag detail per contact harus hydrate via TagRepository.ListForContact.
+// FindByID/FindByJID akan hydrate Tags otomatis.
 type ContactRepository interface {
 	Upsert(ctx context.Context, c *domain.Contact) (*domain.Contact, error)
 	FindByID(ctx context.Context, id, agentID uuid.UUID) (*domain.Contact, error)
 	FindByJID(ctx context.Context, jid string, agentID uuid.UUID) (*domain.Contact, error)
-	List(ctx context.Context, agentID uuid.UUID, filter ContactFilter, limit, offset int) ([]*domain.Contact, int, error)
+	List(ctx context.Context, opts ContactListOpts) ([]*domain.Contact, int, error)
 	// UpdateAvatar set avatar_url. Pakai pointer agar bisa set ke NULL bila perlu.
 	UpdateAvatar(ctx context.Context, id uuid.UUID, url *string) error
 	// UpdateLastSeen update last_seen_at; dipanggil saat presence/contact event
@@ -196,57 +211,91 @@ func (r *contactRepo) FindByJID(ctx context.Context, jid string, agentID uuid.UU
 }
 
 // List mengembalikan contacts diurut paling baru aktif. Memberi total count untuk pagination.
-// `filter` membatasi result-set:
-//   - ContactFilterAll        : semua kontak
-//   - ContactFilterMine       : hanya assigned_agent_id = agentID (agentID != Nil)
-//   - ContactFilterUnassigned : hanya assigned_agent_id IS NULL
-func (r *contactRepo) List(ctx context.Context, agentID uuid.UUID, filter ContactFilter, limit, offset int) ([]*domain.Contact, int, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
+// Lihat ContactListOpts untuk dokumentasi setiap field.
+func (r *contactRepo) List(ctx context.Context, opts ContactListOpts) ([]*domain.Contact, int, error) {
+	if opts.Limit <= 0 || opts.Limit > 200 {
+		opts.Limit = 50
 	}
-	if offset < 0 {
-		offset = 0
+	if opts.Offset < 0 {
+		opts.Offset = 0
+	}
+
+	// Bangun WHERE secara dinamis. Kita pakai positional args dengan counter
+	// supaya nomor $N selalu konsisten antara count query dan main query.
+	var (
+		whereParts []string
+		commonArgs []any // args yang dipakai di countQ DAN mainQ
+		paramN     = 0
+		next       = func() string { paramN++; return fmt.Sprintf("$%d", paramN) }
+	)
+
+	switch opts.Filter {
+	case ContactFilterMine:
+		if opts.AgentID == uuid.Nil {
+			return nil, 0, errors.New("filter=mine butuh agent context")
+		}
+		whereParts = append(whereParts, "c.assigned_agent_id = "+next())
+		commonArgs = append(commonArgs, opts.AgentID)
+	case ContactFilterUnassigned:
+		whereParts = append(whereParts, "c.assigned_agent_id IS NULL")
+	}
+
+	if q := strings.TrimSpace(opts.Query); q != "" {
+		like := "%" + strings.ToLower(q) + "%"
+		p := next()
+		whereParts = append(whereParts,
+			`(LOWER(c.name) LIKE `+p+
+				` OR LOWER(c.push_name) LIKE `+p+
+				` OR LOWER(c.phone) LIKE `+p+
+				` OR LOWER(c.jid) LIKE `+p+`)`,
+		)
+		commonArgs = append(commonArgs, like)
+	}
+
+	if len(opts.TagIDs) > 0 {
+		p := next()
+		whereParts = append(whereParts,
+			`c.id IN (
+				SELECT contact_id FROM contact_tags
+				WHERE tag_id = ANY(`+p+`)
+				GROUP BY contact_id
+				HAVING COUNT(DISTINCT tag_id) = `+fmt.Sprint(len(opts.TagIDs))+`
+			)`,
+		)
+		commonArgs = append(commonArgs, opts.TagIDs)
 	}
 
 	where := ""
-	args := []any{agentIDStr(agentID), limit, offset}
-	switch filter {
-	case ContactFilterMine:
-		if agentID == uuid.Nil {
-			return nil, 0, errors.New("filter=mine butuh agent context")
-		}
-		where = "WHERE c.assigned_agent_id = $4"
-		args = append(args, agentID)
-	case ContactFilterUnassigned:
-		where = "WHERE c.assigned_agent_id IS NULL"
-	default:
-		// ContactFilterAll / kosong: no where clause
+	if len(whereParts) > 0 {
+		where = "WHERE " + strings.Join(whereParts, " AND ")
 	}
 
+	// Count query — reuse commonArgs apa adanya.
 	countQ := `SELECT COUNT(*) FROM contacts c ` + where
-	var countArgs []any
-	if filter == ContactFilterMine {
-		countArgs = []any{agentID}
-		// rewrite $4 -> $1 untuk count query
-		countQ = `SELECT COUNT(*) FROM contacts c WHERE c.assigned_agent_id = $1`
-	}
 	var total int
-	if err := r.pool.QueryRow(ctx, countQ, countArgs...).Scan(&total); err != nil {
+	if err := r.pool.QueryRow(ctx, countQ, commonArgs...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count contacts: %w", err)
 	}
 
-	q := `SELECT ` + replaceAgentParam(selectContactCols, "$1") + `
+	// Main query: tambah agentID, limit, offset di belakang.
+	agentRef := next()
+	limitRef := next()
+	offsetRef := next()
+	mainArgs := append(commonArgs, agentIDStr(opts.AgentID), opts.Limit, opts.Offset)
+
+	q := `SELECT ` + replaceAgentParam(selectContactCols, agentRef) + `
 		FROM contacts c
 		` + where + `
 		ORDER BY c.last_seen_at DESC NULLS LAST, c.updated_at DESC
-		LIMIT $2 OFFSET $3`
-	rows, err := r.pool.Query(ctx, q, args...)
+		LIMIT ` + limitRef + ` OFFSET ` + offsetRef
+
+	rows, err := r.pool.Query(ctx, q, mainArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query contacts: %w", err)
 	}
 	defer rows.Close()
 
-	out := make([]*domain.Contact, 0, limit)
+	out := make([]*domain.Contact, 0, opts.Limit)
 	for rows.Next() {
 		c, err := r.scanOneRows(rows)
 		if err != nil {

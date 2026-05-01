@@ -26,6 +26,7 @@ type Contact struct {
 	AssignedAgentID  *uuid.UUID `json:"assigned_agent_id,omitempty"`
 	AssignedAt       *time.Time `json:"assigned_at,omitempty"`
 	UnreadCountForMe int        `json:"unread_count_for_me"`
+	Tags             []Tag      `json:"tags"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
 }
