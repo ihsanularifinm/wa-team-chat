@@ -17,6 +17,17 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// maxQRTimeoutRestarts membatasi berapa kali Manager auto-regenerate QR
+// session setelah timeout berturut-turut (tiap siklus ~2 menit). Setelah
+// dilampaui, user harus klik Connect manual lagi (mencegah hot-loop kalau
+// HP tidak pernah di-scan / offline).
+const maxQRTimeoutRestarts = 5
+
+// qrRestartDelay adalah jeda kecil sebelum auto-restart sesi QR baru, supaya
+// WebSocket subscriber di FE sempat observe state disconnected -> qr dan
+// untuk menghindari tight-loop jika error infrastruktur.
+const qrRestartDelay = 2 * time.Second
+
 // EventHandler dipanggil oleh Manager saat ada event whatsmeow yang relevan.
 // Implementasinya ada di package ini (file handlers.go) — meng-handle persistence.
 type EventHandler interface {
@@ -42,22 +53,25 @@ type Manager struct {
 	logger    waLog.Logger
 	notifier  Notifier
 
-	mu      sync.RWMutex
-	client  *whatsmeow.Client
-	qrText  string
-	state   State
-	lastEvt time.Time
+	mu             sync.RWMutex
+	client         *whatsmeow.Client
+	qrText         string
+	state          State
+	lastEvt        time.Time
+	qrTimeoutCount int  // jumlah timeout QR berturut-turut (reset saat code/success)
+	qrAutoRestart  bool // false setelah Logout / Disconnect eksplisit
 }
 
 // NewManager membuat Manager baru. Belum melakukan koneksi apapun sampai Connect() dipanggil.
 func NewManager(container *sqlstore.Container, handler EventHandler, logger waLog.Logger) *Manager {
 	return &Manager{
-		container: container,
-		handler:   handler,
-		logger:    logger,
-		notifier:  noopNotifier{},
-		state:     StateDisconnected,
-		lastEvt:   time.Now(),
+		container:     container,
+		handler:       handler,
+		logger:        logger,
+		notifier:      noopNotifier{},
+		state:         StateDisconnected,
+		lastEvt:       time.Now(),
+		qrAutoRestart: true,
 	}
 }
 
@@ -82,8 +96,10 @@ func (m *Manager) notify(eventType string, data interface{}) {
 }
 
 // Connect memastikan client jalan. Idempotent: aman dipanggil berulang.
+// Selalu re-enable auto-restart QR (user explicit intent untuk connect).
 func (m *Manager) Connect(ctx context.Context) error {
 	m.mu.Lock()
+	m.qrAutoRestart = true
 	if m.client != nil && m.client.IsConnected() {
 		m.mu.Unlock()
 		return nil
@@ -133,6 +149,7 @@ func (m *Manager) listenQR(ch <-chan whatsmeow.QRChannelItem) {
 			m.qrText = evt.Code
 			m.state = StateQR
 			m.lastEvt = time.Now()
+			m.qrTimeoutCount = 0 // ada rotasi baru -> reset counter
 			m.mu.Unlock()
 			log.Printf("[whatsapp] new QR (len=%d)", len(evt.Code))
 
@@ -146,14 +163,70 @@ func (m *Manager) listenQR(ch <-chan whatsmeow.QRChannelItem) {
 			m.qrText = ""
 			m.state = StateConnecting
 			m.lastEvt = time.Now()
+			m.qrTimeoutCount = 0
 			m.mu.Unlock()
 			log.Printf("[whatsapp] QR scanned, finalizing connection...")
 		case "timeout":
-			log.Printf("[whatsapp] QR timeout, regenerating...")
+			m.handleQRTimeout()
 		default:
 			log.Printf("[whatsapp] qr event: %s", evt.Event)
 		}
 	}
+}
+
+// handleQRTimeout dipanggil saat whatsmeow emit event "timeout" di QR channel.
+// Channel akan close setelah ini, jadi kita harus buat sesi QR baru supaya
+// user di /admin tidak stuck dengan PNG yang sudah expired.
+//
+// Safeguard: maksimal maxQRTimeoutRestarts kali berturut-turut. Setelah itu,
+// state di-set disconnected dan user perlu klik Connect manual lagi.
+func (m *Manager) handleQRTimeout() {
+	m.mu.Lock()
+	m.qrTimeoutCount++
+	count := m.qrTimeoutCount
+	autoRestart := m.qrAutoRestart
+	m.qrText = ""
+	m.state = StateDisconnected
+	m.lastEvt = time.Now()
+	m.mu.Unlock()
+
+	log.Printf("[whatsapp] QR timeout (sesi expired tanpa scan, attempt=%d/%d)",
+		count, maxQRTimeoutRestarts)
+	m.notify("wa_disconnected", map[string]string{"reason": "qr_timeout"})
+
+	if !autoRestart {
+		log.Printf("[whatsapp] auto-restart disabled, tidak regenerate QR")
+		return
+	}
+	if count > maxQRTimeoutRestarts {
+		log.Printf("[whatsapp] batas %d restart tercapai, user harus klik Connect manual",
+			maxQRTimeoutRestarts)
+		return
+	}
+
+	// Cabut client lama supaya Connect() berikutnya bikin fresh client.
+	m.mu.Lock()
+	if m.client != nil {
+		m.client.Disconnect()
+		m.client = nil
+	}
+	m.mu.Unlock()
+
+	go func() {
+		time.Sleep(qrRestartDelay)
+		// Kalau user sudah logout eksplisit selama delay, abort.
+		m.mu.RLock()
+		allow := m.qrAutoRestart && m.state == StateDisconnected
+		m.mu.RUnlock()
+		if !allow {
+			return
+		}
+		log.Printf("[whatsapp] auto-restart QR session...")
+		if err := m.Connect(context.Background()); err != nil {
+			log.Printf("[whatsapp] auto-restart gagal: %v", err)
+			m.notify("wa_error", map[string]string{"reason": err.Error()})
+		}
+	}()
 }
 
 // dispatch dipanggil whatsmeow untuk setiap event.
@@ -185,10 +258,12 @@ func (m *Manager) dispatch(rawEvt interface{}) {
 }
 
 // Disconnect memutus koneksi tapi mempertahankan session (bisa reconnect tanpa scan ulang).
+// Juga mematikan auto-restart QR sampai Connect() dipanggil lagi.
 func (m *Manager) Disconnect() {
-	m.mu.RLock()
+	m.mu.Lock()
 	c := m.client
-	m.mu.RUnlock()
+	m.qrAutoRestart = false
+	m.mu.Unlock()
 	if c == nil {
 		return
 	}
@@ -212,6 +287,8 @@ func (m *Manager) Logout(ctx context.Context) error {
 	m.qrText = ""
 	m.state = StateLoggedOut
 	m.lastEvt = time.Now()
+	m.qrAutoRestart = false // user eksplisit logout -> jangan auto-restart
+	m.qrTimeoutCount = 0
 	m.mu.Unlock()
 	return nil
 }
