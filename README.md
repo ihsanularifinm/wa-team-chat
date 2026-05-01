@@ -25,6 +25,7 @@ indikator "Dibalas oleh", dan typing indicator realtime.
 - [x] **Quoted reply** — parse `ContextInfo.QuotedMessage` saat receive; build ContextInfo saat send (text & media)
 - [x] **Avatar + last_seen** — async fetch profile picture via `GetProfilePictureInfo`; update `last_seen_at` dari incoming message + presence event
 - [x] **Agent assignment + per-agent unread** — `contacts.assigned_agent_id`, claim/release/assign, `unread_count_for_me` computed
+- [x] **Tags + search** — `tags` + `contact_tags` M:N, attach/detach, search `?q=`, filter `?tags=name1,name2`
 - [ ] **Task 4** — Next.js dashboard (login, admin panel QR, chat UI ala WA Web)
 
 ## Quick Start (Dev Workflow)

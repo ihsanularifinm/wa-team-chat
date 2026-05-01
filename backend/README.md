@@ -105,20 +105,22 @@ Pertama kali running:
 
 **WebSocket events** (server → client, format `{"type":"...","data":{...}}`):
 
-| Event              | Payload                                                                |
-| ------------------ | ---------------------------------------------------------------------- |
-| `qr`               | `{qr, qr_png}` saat ada QR baru                                        |
-| `wa_connected`     | Snapshot `Status` saat sukses login                                    |
-| `wa_disconnected`  | (no data) saat koneksi terputus                                        |
-| `wa_logged_out`    | (no data) saat session di-clear                                        |
-| `message_in`       | `{message, contact}` pesan masuk dari klien                            |
-| `message_out`      | `{message, contact}` reply terkirim oleh agen lain                     |
-| `history_synced`   | `{type, imported, skipped}` saat batch history sync selesai            |
-| `read_receipt`     | `{contact_id, agent_id, message_ids}` saat agent mark read             |
-| `chat_presence`    | `{jid, state, media}` kontak sedang `composing` / `paused`             |
-| `presence`         | `{jid, unavailable, last_seen?}` kontak online/offline                 |
-| `delivery_status`  | `{message_ids, status, timestamp}` ack untuk pesan outgoing            |
-| `contact_assigned` | `{contact_id, assigned_agent_id, assigned_at, by}` claim/release/admin |
+| Event                 | Payload                                                                 |
+| --------------------- | ----------------------------------------------------------------------- |
+| `qr`                  | `{qr, qr_png}` saat ada QR baru                                         |
+| `wa_connected`        | Snapshot `Status` saat sukses login                                     |
+| `wa_disconnected`     | (no data) saat koneksi terputus                                         |
+| `wa_logged_out`       | (no data) saat session di-clear                                         |
+| `message_in`          | `{message, contact}` pesan masuk dari klien                             |
+| `message_out`         | `{message, contact}` reply terkirim oleh agen lain                      |
+| `history_synced`      | `{type, imported, skipped}` saat batch history sync selesai             |
+| `read_receipt`        | `{contact_id, agent_id, message_ids}` saat agent mark read              |
+| `chat_presence`       | `{jid, state, media}` kontak sedang `composing` / `paused`              |
+| `presence`            | `{jid, unavailable, last_seen?}` kontak online/offline                  |
+| `delivery_status`     | `{message_ids, status, timestamp}` ack untuk pesan outgoing             |
+| `contact_assigned`    | `{contact_id, assigned_agent_id, assigned_at, by}` claim/release/admin  |
+| `tag_changed`         | `{action:"create"\|"delete", tag\|tag_id}` tag global CRUD              |
+| `contact_tag_changed` | `{contact_id, tag_id, action:"attach"\|"detach"}` tag attached/detached |
 
 **Group chat support:** Backend menerima dan mengirim pesan group. Saat menerima, `messages.participant_jid` diisi dengan JID member yang mengirim. Frontend bisa menggunakan `contacts.is_group` untuk membedakan UI grup vs DM. `messages.delivery_status` (`sent` / `delivered` / `read` / `played` / `failed`) di-update otomatis lewat `events.Receipt` dari WhatsApp.
 
@@ -152,6 +154,13 @@ Authorization rules untuk `/assign`:
 
 - **Admin** boleh assign ke siapa saja atau unassign.
 - **Agent** hanya boleh: (a) claim self, (b) release kontak yang sedang dia pegang. Selain itu → `403 Forbidden`.
+
+**Tags (labels):** Setiap kontak dapat memiliki banyak tag (M:N via `contact_tags`). Tag global (mis. `VIP`, `Sales`, `Bug Report`) di-CRUD oleh admin saja, tapi **semua agent boleh attach/detach** ke kontak. UI bisa menampilkan label berwarna di sidebar dan filter list dengan `?tags=VIP,Sales` (intersect — kontak harus punya **semua** tag yang di-list). Search `?q=<text>` melakukan case-insensitive substring match di `name`, `push_name`, `phone`, `jid`. `tags` & `q` dapat di-kombinasi dengan `filter=mine|unassigned|all` untuk advanced query (mis. `filter=mine&tags=VIP&q=628`).
+
+Tag detail di-hydrate ke response:
+
+- `GET /api/contacts/:id` → `tags: [{id, name, color, created_at}, ...]`
+- `GET /api/contacts` (list) → tag IDs **tidak** di-include otomatis (mahal); frontend dapat panggil `GET /api/tags` sekali lalu join lokal kalau perlu.
 
 ### Contoh Request
 
