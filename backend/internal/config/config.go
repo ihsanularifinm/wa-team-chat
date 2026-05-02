@@ -24,7 +24,8 @@ type Config struct {
 	SeedAdminPassword string
 	SeedAdminFullName string
 
-	SeedSuperAdminUsername string
+	// Superadmin username di-hardcode di domain.SuperAdminUsername.
+	// Hanya password & full name yang bisa di-konfigurasi via env.
 	SeedSuperAdminPassword string
 	SeedSuperAdminFullName string
 

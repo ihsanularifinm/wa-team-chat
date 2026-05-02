@@ -17,6 +17,7 @@ import (
 	"github.com/zs/wa-team-chat/backend/internal/config"
 	"github.com/zs/wa-team-chat/backend/internal/database"
 	httpDelivery "github.com/zs/wa-team-chat/backend/internal/delivery/http"
+	"github.com/zs/wa-team-chat/backend/internal/domain"
 	"github.com/zs/wa-team-chat/backend/internal/repository"
 	"github.com/zs/wa-team-chat/backend/internal/usecase"
 	"github.com/zs/wa-team-chat/backend/internal/whatsapp"
@@ -62,7 +63,7 @@ func main() {
 		log.Fatalf("seed admin: %v", err)
 	}
 	if err := authUC.SeedSuperAdminIfMissing(rootCtx,
-		cfg.SeedSuperAdminUsername, cfg.SeedSuperAdminPassword, cfg.SeedSuperAdminFullName,
+		domain.SuperAdminUsername, cfg.SeedSuperAdminPassword, cfg.SeedSuperAdminFullName,
 	); err != nil {
 		log.Fatalf("seed superadmin: %v", err)
 	}
