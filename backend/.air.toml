@@ -1,27 +1,43 @@
 # Live reload config untuk `air` (https://github.com/air-verse/air)
 # Jalankan dari folder backend/ : `air`
 # Install air: go install github.com/air-verse/air@latest
+#:schema https://json.schemastore.org/any.json
 
 root = "."
 testdata_dir = "testdata"
 tmp_dir = "tmp"
 
+# Auto-load file .env supaya HTTP_PORT, JWT_SECRET, dst sudah ter-set
+# sebelum binary dijalankan. Tidak error kalau file tidak ada.
+env_files = [".env"]
+
 [build]
-  # Output binary di-isolasi ke tmp/ (sudah masuk .gitignore root).
-  bin = "./tmp/main.exe"
-  cmd = "go build -o ./tmp/main.exe ./cmd/server"
+  # Build command — main package ada di ./cmd/server (bukan di root backend/).
+  # Default cmd cukup untuk Linux/Mac; Windows override di [build.windows] di
+  # bawah supaya output binary punya ekstensi .exe.
+  cmd = "go build -o ./tmp/main ./cmd/server"
+
+  # entrypoint menggantikan key 'bin' lama (deprecated di air >= v1.62).
+  # Element ke-0 adalah path executable; sisanya argumen default.
+  entrypoint = ["./tmp/main"]
+
   delay = 1000
 
   # Hot-reload trigger: file Go dan SQL migration.
-  include_ext   = ["go", "sql", "tmpl", "tpl", "html"]
-  exclude_dir   = ["tmp", "vendor", "testdata", "bin", "session"]
-  exclude_regex = ["_test\\.go"]
+  include_ext       = ["go", "sql", "tmpl", "tpl", "html"]
+  exclude_dir       = ["tmp", "vendor", "testdata", "bin", "session", "uploads"]
+  exclude_regex     = ["_test\\.go"]
   exclude_unchanged = true
 
-  log = "build-errors.log"
-  send_interrupt = true
+  log            = "build-errors.log"
+  send_interrupt = true   # diabaikan di Windows (otomatis pakai TASKKILL)
   kill_delay     = "500ms"
   stop_on_error  = true
+
+# Override khusus Windows — air akan otomatis pakai block ini di runtime.windows.
+[build.windows]
+  cmd        = "go build -o ./tmp/main.exe ./cmd/server"
+  entrypoint = ["./tmp/main.exe"]
 
 [color]
   app     = ""
