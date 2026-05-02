@@ -84,17 +84,21 @@ export function MessageBubble({ message, showSender, senderName }: MessageBubble
 	const hasMedia = message.message_type !== 'text' && !!message.media_url;
 	const text = hasMedia ? (message.message_type === 'document' ? (message.content && message.content.length > 50 ? message.content : null) : message.content) : message.content;
 
-	// Label pengirim:
-	// - Outgoing  : nama agen yang membalas (shared inbox attribution).
-	//               Null = pesan terkirim sebelum integrasi / dari HP langsung.
-	// - Incoming  : kalau di group, tampilkan participant (caller pass via prop).
+	// Label pengirim di header bubble (mirror WhatsApp Web "~ Name"):
+	// - Outgoing  : nama agen yang membalas (shared inbox attribution),
+	//               tampil di SEMUA chat (group & DM) supaya tim tahu siapa yang reply.
+	//               Warna emerald supaya kontras dengan bg hijau muda.
+	// - Incoming  : hanya kalau group (caller pass showSender + senderName).
+	//               Warna accent (biru/teal WhatsApp). DM tidak ada label.
 	const outgoingSender = isOut ? message.sender_name || message.sender_username || null : null;
 	const incomingSender = !isOut && showSender ? (senderName ?? null) : null;
-	const labelText = outgoingSender ?? incomingSender;
+	const headerLabel = outgoingSender ?? incomingSender;
 
 	return (
 		<div className={cn('flex animate-fade-in', isOut ? 'justify-end' : 'justify-start')}>
 			<div className={cn('relative max-w-[70%] rounded-lg px-3 py-2 shadow-sm', isOut ? 'bg-wa-bubble-out' : 'bg-wa-bubble-in')}>
+				{headerLabel && <div className={cn('mb-0.5 max-w-full truncate text-xs font-medium', isOut ? 'text-emerald-700' : 'text-wa-accent')}>~ {headerLabel}</div>}
+
 				<QuotedPreview message={message} />
 
 				{hasMedia && (
@@ -105,14 +109,10 @@ export function MessageBubble({ message, showSender, senderName }: MessageBubble
 
 				{text && <div className="whitespace-pre-wrap break-words text-sm">{text}</div>}
 
-				{/* Footer: sender label (kiri) + timestamp & delivery (kanan).
-				    Font kecil & subtle — sejajar konvensi WhatsApp Web meta line. */}
-				<div className="mt-1 flex items-center gap-2 text-[9px] text-wa-subtext">
-					{labelText ? <span className="max-w-[60%] truncate">{labelText}</span> : <span className="flex-1" />}
-					<div className={cn('flex items-center gap-1', labelText ? 'ml-auto' : '')}>
-						<span>{formatChatTime(message.timestamp)}</span>
-						{isOut && <DeliveryIcon status={message.delivery_status} />}
-					</div>
+				{/* Footer: timestamp + delivery icon, kanan-rapat (gaya WhatsApp Web). */}
+				<div className="ml-2 mt-1 flex items-center justify-end gap-1 text-[10px] text-wa-subtext">
+					<span>{formatChatTime(message.timestamp)}</span>
+					{isOut && <DeliveryIcon status={message.delivery_status} />}
 				</div>
 			</div>
 		</div>

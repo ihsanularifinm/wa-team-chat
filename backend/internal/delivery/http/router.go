@@ -19,6 +19,8 @@ type RouterDeps struct {
 	TagHandler      *TagHandler
 	MediaHandler    *MediaHandler
 	WSHandler       *WSHandler
+	UserHandler     *UserHandler
+	AdminHandler    *AdminHandler
 	JWTManager      *jwt.Manager
 	CORSOrigins     []string
 }
@@ -102,6 +104,22 @@ func NewRouter(deps RouterDeps) http.Handler {
 				ar.Use(RequireAdmin)
 				ar.Post("/tags", deps.TagHandler.Create)
 				ar.Delete("/tags/{id}", deps.TagHandler.Delete)
+			})
+
+			// ----- Users management (admin + superadmin) -----
+			// Policy fine-grained (admin tidak boleh sentuh superadmin) di
+			// usecase. Middleware cuma cek admin/superadmin.
+			p.Group(func(ar chi.Router) {
+				ar.Use(RequireAdmin)
+				ar.Get("/users", deps.UserHandler.List)
+				ar.Post("/users", deps.UserHandler.Create)
+				ar.Get("/users/{id}", deps.UserHandler.Get)
+				ar.Patch("/users/{id}", deps.UserHandler.Update)
+				ar.Post("/users/{id}/password", deps.UserHandler.ResetPassword)
+				ar.Delete("/users/{id}", deps.UserHandler.Delete)
+
+				// Dashboard stats — gabungan metric dari beberapa repo.
+				ar.Get("/admin/stats", deps.AdminHandler.Stats)
 			})
 
 			// ----- Media file (auth required) -----

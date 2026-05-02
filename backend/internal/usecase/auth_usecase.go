@@ -97,6 +97,49 @@ func (uc *AuthUseCase) SeedAdminIfEmpty(ctx context.Context, username, password,
 	})
 }
 
+// SeedSuperAdminIfMissing memastikan ada user dengan username yang dimaksud
+// dan role=superadmin. Dipanggil setelah SeedAdminIfEmpty supaya:
+//   - kalau DB benar-benar fresh: admin awal di-seed dulu, lalu superadmin terpisah
+//     dibuat dari env (jadi ada 2 akun siap pakai).
+//   - kalau DB sudah berisi user tapi belum punya superadmin: tambahkan saja
+//     tanpa mengubah user lain (admin lama tetap admin biasa).
+//
+// Behavior penting:
+//   - Password TIDAK di-resync tiap startup. Sekali seed, ubah hanya via UI.
+//   - Kalau username sudah dipakai user lain dengan role != superadmin,
+//     log warning dan skip (jangan auto-promote).
+func (uc *AuthUseCase) SeedSuperAdminIfMissing(ctx context.Context, username, password, fullName string) error {
+	username = strings.ToLower(strings.TrimSpace(username))
+	if username == "" || password == "" {
+		return errors.New("seed superadmin: username & password wajib diisi")
+	}
+
+	existing, err := uc.users.FindByUsername(ctx, username)
+	if err != nil && !errors.Is(err, repository.ErrUserNotFound) {
+		return err
+	}
+	if existing != nil {
+		if existing.Role != domain.RoleSuperAdmin {
+			// Username conflict — skip silent agar tidak override account lain.
+			return nil
+		}
+		// Sudah ada superadmin dengan username yang sama, biarkan apa adanya.
+		return nil
+	}
+
+	hashed, err := hash.Hash(password)
+	if err != nil {
+		return err
+	}
+	return uc.users.Create(ctx, &domain.User{
+		Username:     username,
+		PasswordHash: hashed,
+		FullName:     fullName,
+		Role:         domain.RoleSuperAdmin,
+		IsActive:     true,
+	})
+}
+
 // Me mengembalikan user saat ini berdasarkan ID di JWT (dipakai endpoint /auth/me).
 func (uc *AuthUseCase) Me(ctx context.Context, claims *jwt.Claims) (*domain.User, error) {
 	if claims == nil {

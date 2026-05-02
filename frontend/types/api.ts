@@ -1,7 +1,21 @@
 // Types yang mirror JSON dari backend Go.
 // Sumber: backend/internal/domain/*.go + delivery/http/*.go responses.
 
-export type Role = 'admin' | 'agent';
+export type Role = 'superadmin' | 'admin' | 'agent';
+
+// IsAdminOrAbove sejalan dengan domain.IsAdminOrAbove di backend.
+export function isAdminOrAbove(role?: string | null): role is 'admin' | 'superadmin' {
+	return role === 'admin' || role === 'superadmin';
+}
+
+// Stats untuk dashboard admin (mirror response GET /api/admin/stats).
+export interface AdminStats {
+	total_users: number;
+	total_contacts: number;
+	messages_today: number;
+	whatsapp_state: string;
+	server_time: string;
+}
 
 export interface User {
 	id: string;

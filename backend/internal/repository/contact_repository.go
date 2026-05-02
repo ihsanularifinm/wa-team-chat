@@ -63,6 +63,8 @@ type ContactRepository interface {
 	// UpdateAssignment set assigned_agent_id (NULL = unassign).
 	// assigned_at di-set NOW() saat agentID != nil, di-NULL-kan saat unassign.
 	UpdateAssignment(ctx context.Context, id uuid.UUID, agentID *uuid.UUID) (*domain.Contact, error)
+	// Count mengembalikan total contact (untuk dashboard admin).
+	Count(ctx context.Context) (int, error)
 }
 
 type contactRepo struct {
@@ -141,6 +143,15 @@ func (r *contactRepo) UpdateAssignment(ctx context.Context, id uuid.UUID, agentI
 		return nil, fmt.Errorf("update assignment: %w", err)
 	}
 	return &out, nil
+}
+
+// Count mengembalikan total contact (untuk metric dashboard admin).
+func (r *contactRepo) Count(ctx context.Context) (int, error) {
+	var n int
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM contacts`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count contacts: %w", err)
+	}
+	return n, nil
 }
 
 // UpdateAvatar mengganti avatar_url contact (hanya kolom itu).

@@ -48,8 +48,11 @@ func JWTAuth(jwtMgr *jwt.Manager) func(next http.Handler) http.Handler {
 	}
 }
 
-// RequireAdmin meneruskan request hanya kalau claims.Role == "admin".
+// RequireAdmin meneruskan request kalau claims.Role admin ATAU superadmin.
 // Wajib di-pasang SETELAH JWTAuth.
+//
+// Catatan: policy fine-grained (mis. admin tidak boleh hapus superadmin)
+// diatur di layer usecase, bukan di middleware ini.
 func RequireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		claims, ok := ClaimsFromContext(r.Context())
@@ -57,8 +60,25 @@ func RequireAdmin(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "missing auth context")
 			return
 		}
-		if claims.Role != "admin" {
+		if claims.Role != "admin" && claims.Role != "superadmin" {
 			writeError(w, http.StatusForbidden, "admin role required")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RequireSuperAdmin lebih ketat: hanya superadmin yang boleh.
+// Dipakai untuk operasi paling sensitif (mis. promote ke superadmin).
+func RequireSuperAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claims, ok := ClaimsFromContext(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "missing auth context")
+			return
+		}
+		if claims.Role != "superadmin" {
+			writeError(w, http.StatusForbidden, "superadmin role required")
 			return
 		}
 		next.ServeHTTP(w, r)

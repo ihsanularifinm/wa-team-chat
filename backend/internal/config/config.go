@@ -24,6 +24,10 @@ type Config struct {
 	SeedAdminPassword string
 	SeedAdminFullName string
 
+	SeedSuperAdminUsername string
+	SeedSuperAdminPassword string
+	SeedSuperAdminFullName string
+
 	// WhatsApp
 	WhatsAppSessionDB string // path file SQLite untuk session whatsmeow
 	UploadsDir        string // folder lokal untuk simpan media incoming
@@ -44,6 +48,9 @@ func Load() (*Config, error) {
 		SeedAdminUsername: getEnv("SEED_ADMIN_USERNAME", "admin"),
 		SeedAdminPassword: getEnv("SEED_ADMIN_PASSWORD", "admin123"),
 		SeedAdminFullName: getEnv("SEED_ADMIN_FULLNAME", "Administrator"),
+
+		SeedSuperAdminPassword: getEnv("SEED_SUPERADMIN_PASSWORD", "superadmin123"),
+		SeedSuperAdminFullName: getEnv("SEED_SUPERADMIN_FULLNAME", "Super Administrator"),
 		WhatsAppSessionDB: getEnv("WHATSAPP_SESSION_DB", "./session/whatsmeow.db"),
 		UploadsDir:        getEnv("UPLOADS_DIR", "./uploads"),
 		MediaPublicURL:    getEnv("MEDIA_PUBLIC_URL", "/api/media"),

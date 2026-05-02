@@ -37,6 +37,9 @@ type MessageRepository interface {
 	FindIDByWAID(ctx context.Context, waMsgID string) (uuid.UUID, error)
 	// FindByID mengambil satu pesan lengkap (untuk resolve quote saat send).
 	FindByID(ctx context.Context, id uuid.UUID) (*domain.Message, error)
+	// CountSince menghitung jumlah pesan dengan timestamp >= since.
+	// Untuk dashboard "pesan hari ini" pass start-of-today.
+	CountSince(ctx context.Context, since time.Time) (int, error)
 }
 
 type messageRepo struct {
@@ -210,6 +213,16 @@ func (r *messageRepo) FindByID(ctx context.Context, id uuid.UUID) (*domain.Messa
 		m.ReadBy = []string{}
 	}
 	return &m, nil
+}
+
+// CountSince menghitung jumlah message dengan timestamp >= since.
+// Dipakai untuk metric "pesan hari ini" di dashboard admin.
+func (r *messageRepo) CountSince(ctx context.Context, since time.Time) (int, error) {
+	var n int
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE timestamp >= $1`, since).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count messages since: %w", err)
+	}
+	return n, nil
 }
 
 // MarkContactRead menandai semua pesan incoming dari contact (yang belum dibaca

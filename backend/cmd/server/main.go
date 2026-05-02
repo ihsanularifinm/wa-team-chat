@@ -61,6 +61,11 @@ func main() {
 	); err != nil {
 		log.Fatalf("seed admin: %v", err)
 	}
+	if err := authUC.SeedSuperAdminIfMissing(rootCtx,
+		cfg.SeedSuperAdminUsername, cfg.SeedSuperAdminPassword, cfg.SeedSuperAdminFullName,
+	); err != nil {
+		log.Fatalf("seed superadmin: %v", err)
+	}
 
 	// 5. WhatsApp manager (whatsmeow)
 	waLogger := waLog.Stdout("WAClient", "INFO", true)
@@ -95,6 +100,7 @@ func main() {
 	chatUC := usecase.NewChatUseCase(contactRepo, messageRepo, tagRepo, waManager, media, hub)
 	whatsappUC := usecase.NewWhatsAppUseCase(waManager)
 	tagUC := usecase.NewTagUseCase(tagRepo, hub)
+	userUC := usecase.NewUserUseCase(userRepo)
 
 	// 8. HTTP handlers
 	mediaHandler, err := httpDelivery.NewMediaHandler(cfg.UploadsDir)
@@ -109,6 +115,8 @@ func main() {
 		TagHandler:      httpDelivery.NewTagHandler(tagUC),
 		MediaHandler:    mediaHandler,
 		WSHandler:       httpDelivery.NewWSHandler(hub, jwtMgr, cfg.CORSOrigins),
+		UserHandler:     httpDelivery.NewUserHandler(userUC),
+		AdminHandler:    httpDelivery.NewAdminHandler(userRepo, contactRepo, messageRepo, waManager),
 		JWTManager:      jwtMgr,
 		CORSOrigins:     cfg.CORSOrigins,
 	})

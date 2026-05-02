@@ -1,7 +1,7 @@
 // Thin fetch wrapper untuk REST API backend.
 // Header Authorization disuntik otomatis dari authStore (kalau ada token).
 
-import type { Contact, ContactListResponse, LoginResponse, Message, MessageListResponse, Paginated, Tag, User, WAQR, WAStatus } from '@/types/api';
+import type { AdminStats, Contact, ContactListResponse, LoginResponse, Message, MessageListResponse, Paginated, Role, Tag, User, WAQR, WAStatus } from '@/types/api';
 
 // getToken: hindari import circular dengan store. Auth store harus
 // memanggil setToken setiap perubahan supaya helper ini bisa dipakai
@@ -131,6 +131,55 @@ export const tags = {
 	list: () => req<{ items: Tag[] }>('/api/tags'),
 	create: (name: string, color: string) => req<Tag>('/api/tags', { method: 'POST', body: JSON.stringify({ name, color }) }),
 	remove: (id: string) => req<{ message: string }>('/api/tags/' + id, { method: 'DELETE' }),
+};
+
+// ---------- Users (admin panel) ----------
+export interface ListUsersParams {
+	q?: string;
+	limit?: number;
+	offset?: number;
+}
+
+export interface UserListResponse extends Paginated<User> {
+	q?: string;
+}
+
+export interface CreateUserPayload {
+	username: string;
+	password: string;
+	full_name: string;
+	role: Role;
+}
+
+export interface UpdateUserPayload {
+	full_name?: string;
+	role?: Role;
+	is_active?: boolean;
+}
+
+export const users = {
+	list: (params: ListUsersParams = {}) => {
+		const sp = new URLSearchParams();
+		if (params.q) sp.set('q', params.q);
+		if (params.limit) sp.set('limit', String(params.limit));
+		if (params.offset) sp.set('offset', String(params.offset));
+		const qs = sp.toString();
+		return req<UserListResponse>('/api/users' + (qs ? '?' + qs : ''));
+	},
+	get: (id: string) => req<User>('/api/users/' + id),
+	create: (payload: CreateUserPayload) => req<User>('/api/users', { method: 'POST', body: JSON.stringify(payload) }),
+	update: (id: string, payload: UpdateUserPayload) => req<User>('/api/users/' + id, { method: 'PATCH', body: JSON.stringify(payload) }),
+	resetPassword: (id: string, password: string) =>
+		req<{ message: string }>('/api/users/' + id + '/password', {
+			method: 'POST',
+			body: JSON.stringify({ password }),
+		}),
+	remove: (id: string) => req<{ message: string }>('/api/users/' + id, { method: 'DELETE' }),
+};
+
+// ---------- Admin (cross-cutting metrics) ----------
+export const admin = {
+	stats: () => req<AdminStats>('/api/admin/stats'),
 };
 
 // Re-export Paginated supaya konsumer bisa import dari satu tempat
