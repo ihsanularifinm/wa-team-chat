@@ -39,6 +39,7 @@ type UserRepository interface {
 	FindByID(ctx context.Context, id uuid.UUID) (*domain.User, error)
 	Count(ctx context.Context) (int, error)
 	CountByRole(ctx context.Context, role string) (int, error)
+	CountExcludingRole(ctx context.Context, role string) (int, error)
 	List(ctx context.Context, opts UserListOpts) ([]*domain.User, int, error)
 	Update(ctx context.Context, id uuid.UUID, fields UserUpdateFields) (*domain.User, error)
 	UpdatePassword(ctx context.Context, id uuid.UUID, passwordHash string) error
@@ -109,6 +110,17 @@ func (r *userRepo) Count(ctx context.Context) (int, error) {
 func (r *userRepo) CountByRole(ctx context.Context, role string) (int, error) {
 	var n int
 	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE role = $1`, role).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// CountExcludingRole mengembalikan total user yang role-nya BUKAN `role`.
+// Dipakai dashboard admin untuk menyembunyikan superadmin dari count
+// saat caller bukan superadmin.
+func (r *userRepo) CountExcludingRole(ctx context.Context, role string) (int, error) {
+	var n int
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE role <> $1`, role).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil

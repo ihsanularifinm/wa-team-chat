@@ -20,14 +20,13 @@ type Config struct {
 	JWTExpiry   time.Duration
 	CORSOrigins []string
 
-	SeedAdminUsername string
-	SeedAdminPassword string
-	SeedAdminFullName string
-
 	// Superadmin username di-hardcode di domain.SuperAdminUsername.
 	// Hanya password & full name yang bisa di-konfigurasi via env.
-	SeedSuperAdminPassword string
-	SeedSuperAdminFullName string
+	// Admin biasa (username="admin") di-seed dengan nilai default hardcoded
+	// di main.go — tidak dikonfigurasi lewat env supaya konsisten antar
+	// deployment dan onboarding (password awal selalu admin123, diganti via UI).
+	SuperAdminDefaultPassword string
+	SuperAdminDefaultFullName string
 
 	// WhatsApp
 	WhatsAppSessionDB string // path file SQLite untuk session whatsmeow
@@ -42,16 +41,14 @@ func Load() (*Config, error) {
 	_ = godotenv.Load()
 
 	cfg := &Config{
-		AppEnv:            getEnv("APP_ENV", "development"),
-		HTTPPort:          getEnv("HTTP_PORT", "8080"),
-		DatabaseURL:       getEnv("DATABASE_URL", ""),
-		JWTSecret:         getEnv("JWT_SECRET", ""),
-		SeedAdminUsername: getEnv("SEED_ADMIN_USERNAME", "admin"),
-		SeedAdminPassword: getEnv("SEED_ADMIN_PASSWORD", "admin123"),
-		SeedAdminFullName: getEnv("SEED_ADMIN_FULLNAME", "Administrator"),
+		AppEnv:      getEnv("APP_ENV", "development"),
+		HTTPPort:    getEnv("HTTP_PORT", "8080"),
+		DatabaseURL: getEnv("DATABASE_URL", ""),
+		JWTSecret:   getEnv("JWT_SECRET", ""),
 
-		SeedSuperAdminPassword: getEnv("SEED_SUPERADMIN_PASSWORD", "superadmin123"),
-		SeedSuperAdminFullName: getEnv("SEED_SUPERADMIN_FULLNAME", "Super Administrator"),
+		SuperAdminDefaultPassword: getEnv("SUPERADMIN_DEFAULT_PASSWORD", "admin123"),
+		SuperAdminDefaultFullName: getEnv("SUPERADMIN_DEFAULT_FULLNAME", "Super Administrator"),
+
 		WhatsAppSessionDB: getEnv("WHATSAPP_SESSION_DB", "./session/whatsmeow.db"),
 		UploadsDir:        getEnv("UPLOADS_DIR", "./uploads"),
 		MediaPublicURL:    getEnv("MEDIA_PUBLIC_URL", "/api/media"),

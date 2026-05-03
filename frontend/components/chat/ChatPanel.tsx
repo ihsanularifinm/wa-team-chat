@@ -36,6 +36,8 @@ export function ChatPanel() {
 
 	const tagsOrder = useTagsStore((s) => s.order);
 	const tagsById = useTagsStore((s) => s.byId);
+	const attachTagLocal = useContactsStore((s) => s.attachTag);
+	const detachTagLocal = useContactsStore((s) => s.detachTag);
 
 	const wsManager = useWSStore((s) => s.manager);
 
@@ -112,8 +114,17 @@ export function ChatPanel() {
 		if (!contact) return;
 		const has = (contact.tags ?? []).some((t) => t.id === tagId);
 		try {
-			if (has) await contactsApi.detachTag(contact.id, tagId);
-			else await contactsApi.attachTag(contact.id, tagId);
+			if (has) {
+				await contactsApi.detachTag(contact.id, tagId);
+				// Sinkron store lokal supaya tag pills & checkmark di menu langsung update.
+				// Berlaku sama untuk DM maupun group — endpoint backend agnostic terhadap
+				// contact type (UUID contact_id dipakai sebagai FK di contact_tags).
+				detachTagLocal(contact.id, tagId);
+			} else {
+				await contactsApi.attachTag(contact.id, tagId);
+				const tag = tagsById[tagId];
+				if (tag) attachTagLocal(contact.id, tag);
+			}
 		} catch (e) {
 			alert((e as Error).message);
 		}

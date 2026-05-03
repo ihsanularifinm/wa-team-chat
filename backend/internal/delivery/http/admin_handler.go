@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/zs/wa-team-chat/backend/internal/domain"
 	"github.com/zs/wa-team-chat/backend/internal/repository"
 	"github.com/zs/wa-team-chat/backend/internal/whatsapp"
 )
@@ -31,14 +32,28 @@ func NewAdminHandler(
 // Stats: GET /api/admin/stats
 //
 // Mengembalikan metric ringkas untuk dashboard:
-//   - total_users        : semua user (semua role)
+//   - total_users        : total user yang terlihat bagi caller. Admin biasa
+//                          TIDAK melihat superadmin (konsisten dengan list
+//                          users yang juga menyembunyikan superadmin), sehingga
+//                          count admin biasa = Count - CountByRole(superadmin).
+//                          Superadmin melihat count penuh (semua role).
 //   - total_contacts     : semua kontak di DB
 //   - messages_today     : pesan dengan timestamp >= 00:00 lokal hari ini
 //   - whatsapp_state     : "connected" / "disconnected" / "qr" / dsb (dari Manager)
 func (h *AdminHandler) Stats(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	totalUsers, err := h.users.Count(ctx)
+	// Filter count user berdasarkan role caller (admin tidak lihat superadmin).
+	claims, _ := ClaimsFromContext(ctx)
+	var (
+		totalUsers int
+		err        error
+	)
+	if claims != nil && claims.Role == domain.RoleSuperAdmin {
+		totalUsers, err = h.users.Count(ctx)
+	} else {
+		totalUsers, err = h.users.CountExcludingRole(ctx, domain.RoleSuperAdmin)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

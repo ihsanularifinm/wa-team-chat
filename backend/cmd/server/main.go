@@ -57,13 +57,13 @@ func main() {
 	jwtMgr := jwt.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
 	authUC := usecase.NewAuthUseCase(userRepo, jwtMgr)
 
-	if err := authUC.SeedAdminIfEmpty(rootCtx,
-		cfg.SeedAdminUsername, cfg.SeedAdminPassword, cfg.SeedAdminFullName,
-	); err != nil {
+	// Admin awal di-seed dengan nilai konstan (bukan dari env) supaya konsisten
+	// antar deployment. Password default "admin123" bisa diganti via UI admin.
+	if err := authUC.SeedAdminIfEmpty(rootCtx, "admin", "admin123", "Administrator"); err != nil {
 		log.Fatalf("seed admin: %v", err)
 	}
 	if err := authUC.SeedSuperAdminIfMissing(rootCtx,
-		domain.SuperAdminUsername, cfg.SeedSuperAdminPassword, cfg.SeedSuperAdminFullName,
+		domain.SuperAdminUsername, cfg.SuperAdminDefaultPassword, cfg.SuperAdminDefaultFullName,
 	); err != nil {
 		log.Fatalf("seed superadmin: %v", err)
 	}

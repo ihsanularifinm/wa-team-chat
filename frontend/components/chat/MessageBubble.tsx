@@ -3,12 +3,15 @@
 import * as React from 'react';
 import { Check, CheckCheck, Clock, AlertCircle, FileText, Download } from 'lucide-react';
 
-import { cn } from '@/lib/utils';
+import { cn, withMediaAuth } from '@/lib/utils';
 import { formatChatTime } from '@/lib/time';
+import { useAuthStore } from '@/stores/auth';
 import type { Message } from '@/types/api';
 
 export interface MessageBubbleProps {
 	message: Message;
+	// showSender: tampilkan label pengirim di header bubble (hanya untuk incoming
+	// group). Caller pass true + senderName yang sudah di-format.
 	showSender?: boolean;
 	senderName?: string;
 }
@@ -31,8 +34,11 @@ function DeliveryIcon({ status }: { status: Message['delivery_status'] }) {
 	}
 }
 
-function MediaPreview({ message }: { message: Message }) {
-	const url = message.media_url;
+// MediaPreview: render image/video/audio/document. URL di-wrap dengan
+// withMediaAuth supaya <img>/<video> dst. bisa load file dari backend yang
+// di-proteksi JWT (query param `?access_token=`).
+function MediaPreview({ message, token }: { message: Message; token: string | null }) {
+	const url = withMediaAuth(message.media_url, token);
 	if (!url) return null;
 
 	switch (message.message_type) {
@@ -84,33 +90,39 @@ export function MessageBubble({ message, showSender, senderName }: MessageBubble
 	const hasMedia = message.message_type !== 'text' && !!message.media_url;
 	const text = hasMedia ? (message.message_type === 'document' ? (message.content && message.content.length > 50 ? message.content : null) : message.content) : message.content;
 
-	// Label pengirim di header bubble (mirror WhatsApp Web "~ Name"):
-	// - Outgoing  : nama agen yang membalas (shared inbox attribution),
-	//               tampil di SEMUA chat (group & DM) supaya tim tahu siapa yang reply.
-	//               Warna emerald supaya kontras dengan bg hijau muda.
-	// - Incoming  : hanya kalau group (caller pass showSender + senderName).
-	//               Warna accent (biru/teal WhatsApp). DM tidak ada label.
+	const token = useAuthStore((s) => s.token);
+
+	// Label pengirim:
+	// - Outgoing (agent kita)  : dipindah ke FOOTER, rata kiri barisan jam+check
+	//                            (font kecil, warna subtext sama dengan jam).
+	//                            Tetap tampil di group & DM supaya tim shared-inbox
+	//                            tahu siapa agent yang reply.
+	// - Incoming GROUP         : header atas, format "PushName · +62 812-..."
+	//                            (di-compose caller via formatGroupSender).
+	// - Incoming DM            : tidak ada label (WA Web default).
 	const outgoingSender = isOut ? message.sender_name || message.sender_username || null : null;
-	const incomingSender = !isOut && showSender ? (senderName ?? null) : null;
-	const headerLabel = outgoingSender ?? incomingSender;
+	const incomingHeader = !isOut && showSender ? senderName || null : null;
 
 	return (
 		<div className={cn('flex animate-fade-in', isOut ? 'justify-end' : 'justify-start')}>
 			<div className={cn('relative max-w-[70%] rounded-lg px-3 py-2 shadow-sm', isOut ? 'bg-wa-bubble-out' : 'bg-wa-bubble-in')}>
-				{headerLabel && <div className={cn('mb-0.5 max-w-full truncate text-xs font-medium', isOut ? 'text-emerald-700' : 'text-wa-accent')}>~ {headerLabel}</div>}
+				{incomingHeader && <div className="mb-0.5 max-w-full truncate text-xs font-medium text-wa-accent">{incomingHeader}</div>}
 
 				<QuotedPreview message={message} />
 
 				{hasMedia && (
 					<div className="mb-1">
-						<MediaPreview message={message} />
+						<MediaPreview message={message} token={token} />
 					</div>
 				)}
 
 				{text && <div className="whitespace-pre-wrap break-words text-sm">{text}</div>}
 
-				{/* Footer: timestamp + delivery icon, kanan-rapat (gaya WhatsApp Web). */}
-				<div className="ml-2 mt-1 flex items-center justify-end gap-1 text-[10px] text-wa-subtext">
+				{/* Footer: [nama agent (outgoing)] [jam] [delivery check]
+				    semua rata kanan, gaya WhatsApp Web. Nama di paling kiri karena
+				    flex natural order. Font sama (text-[10px] text-wa-subtext). */}
+				<div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-wa-subtext">
+					{outgoingSender && <span className="max-w-[120px] truncate">~ {outgoingSender}</span>}
 					<span>{formatChatTime(message.timestamp)}</span>
 					{isOut && <DeliveryIcon status={message.delivery_status} />}
 				</div>

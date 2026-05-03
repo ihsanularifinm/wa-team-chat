@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { Loader2, MessageSquare, RefreshCw, Send, Users as UsersIcon, Wifi, WifiOff } from 'lucide-react';
 
 import { Button } from '@/components/ui/Button';
@@ -76,15 +77,15 @@ export default function AdminDashboardPage() {
 				<h2 className="font-medium text-wa-text">Quick Actions</h2>
 				<p className="mb-4 text-xs text-wa-subtext">Shortcut ke menu yang paling sering dipakai.</p>
 				<div className="flex flex-wrap gap-2">
-					<a href="/admin/users" className="inline-flex items-center gap-2 rounded-md border border-wa-divider bg-white px-3 py-2 text-sm text-wa-text hover:bg-wa-panel">
+					<Link href="/admin/users" className="inline-flex items-center gap-2 rounded-md border border-wa-divider bg-white px-3 py-2 text-sm text-wa-text hover:bg-wa-panel">
 						<UsersIcon className="h-4 w-4" /> Kelola Users
-					</a>
-					<a href="/admin/whatsapp" className="inline-flex items-center gap-2 rounded-md border border-wa-divider bg-white px-3 py-2 text-sm text-wa-text hover:bg-wa-panel">
+					</Link>
+					<Link href="/admin/whatsapp" className="inline-flex items-center gap-2 rounded-md border border-wa-divider bg-white px-3 py-2 text-sm text-wa-text hover:bg-wa-panel">
 						<MessageSquare className="h-4 w-4" /> Sambungkan WhatsApp
-					</a>
-					<a href="/chat" className="inline-flex items-center gap-2 rounded-md bg-wa-accent px-3 py-2 text-sm font-medium text-white hover:bg-wa-accent-dark">
+					</Link>
+					<Link href="/chat" className="inline-flex items-center gap-2 rounded-md bg-wa-accent px-3 py-2 text-sm font-medium text-white hover:bg-wa-accent-dark">
 						<Send className="h-4 w-4" /> Buka Inbox
-					</a>
+					</Link>
 				</div>
 			</div>
 		</div>
