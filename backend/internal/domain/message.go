@@ -63,4 +63,30 @@ type Message struct {
 	QuotedContent     *string `json:"quoted_content,omitempty"`
 	QuotedMessageType *string `json:"quoted_message_type,omitempty"`
 	QuotedIsFromMe    *bool   `json:"quoted_is_from_me,omitempty"`
+
+	// MentionsMe TRUE bila pesan incoming meng-@-mention diri kita (own JID
+	// ada di ContextInfo.MentionedJid) atau merupakan reply ke salah satu
+	// pesan kita. Dipakai sidebar untuk render badge "@" di samping unread
+	// count (mirip WA Web). Field ini selalu FALSE untuk pesan outgoing.
+	MentionsMe bool `json:"mentions_me"`
+
+	// Starred di-sync dari AppState (events.Star). Setiap device akan ikut
+	// update saat user star/unstar pesan dari WA HP.
+	Starred bool `json:"starred"`
+
+	// Labels (hydrated via repository.MessageLabelRepo kalau caller request).
+	Labels []MessageLabel `json:"labels,omitempty"`
+
+	// Reactions di-hydrate on-demand oleh use case (bulk fetch per list).
+	// Null/kosong berarti belum ada reaksi.
+	Reactions []*MessageReaction `json:"reactions,omitempty"`
+}
+
+// MessageLabel merepresentasikan label per-message (mirip tag contact, tapi scope
+// berbeda). Label dibuat admin, di-attach ke pesan oleh agent.
+type MessageLabel struct {
+	ID        uuid.UUID `json:"id"`
+	Name      string    `json:"name"`
+	Color     string    `json:"color"`
+	CreatedAt time.Time `json:"created_at"`
 }

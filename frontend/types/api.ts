@@ -52,9 +52,47 @@ export interface Contact {
 	assigned_agent_id?: string | null;
 	assigned_at?: string | null;
 	unread_count_for_me: number;
+	mention_unread_count_for_me: number;
+	is_pinned: boolean;
+	is_archived: boolean;
+	mute_until?: string | null;
 	tags: Tag[];
 	created_at: string;
 	updated_at: string;
+	// Last-message preview (denormalized dari backend untuk sidebar).
+	last_message_preview?: string | null;
+	last_message_type?: MessageType | null;
+	last_message_from_me?: boolean | null;
+	last_message_at?: string | null;
+	last_message_sender_name?: string | null;
+}
+
+export interface MessageTemplate {
+	id: string;
+	owner_id?: string | null;
+	shortcut: string;
+	title: string;
+	body: string;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface Status {
+	id: string;
+	wa_message_id?: string | null;
+	sender_jid: string;
+	sender_name?: string | null;
+	is_from_me: boolean;
+	message_type: 'text' | 'image' | 'video' | 'audio';
+	content?: string | null;
+	media_url?: string | null;
+	media_mime?: string | null;
+	background_color?: string | null;
+	font_style?: string | null;
+	posted_at: string;
+	expires_at: string;
+	viewed_by: string[];
+	created_at: string;
 }
 
 export type MessageType = 'text' | 'image' | 'audio' | 'video' | 'document' | 'sticker';
@@ -85,6 +123,18 @@ export interface Message {
 	read_at?: string | null;
 	timestamp: string;
 	created_at: string;
+	mentions_me: boolean;
+	starred: boolean;
+	reactions?: MessageReaction[] | null;
+}
+
+export interface MessageReaction {
+	id: string;
+	message_id: string;
+	reactor_jid: string;
+	is_from_me: boolean;
+	emoji: string;
+	reacted_at: string;
 }
 
 // Generic envelope dari handler writeOK / writeError
@@ -164,6 +214,41 @@ export type WSEvent =
 	| {
 			type: 'contact_tag_changed';
 			data: { contact_id: string; tag_id: string; action: 'attach' | 'detach' };
+	  }
+	| {
+			type: 'contact_state_changed';
+			data: {
+				id?: string;
+				jid: string;
+				is_pinned?: boolean;
+				is_archived?: boolean;
+				mute_until?: string | null;
+				read?: boolean;
+			};
+	  }
+	| {
+			type: 'group_info_changed';
+			data: { contact_id: string; jid: string };
+	  }
+	| {
+			type: 'group_joined';
+			data: { contact: Contact };
+	  }
+	| { type: 'status_received'; data: { status: Status } }
+	| { type: 'status_posted'; data: { status: Status } }
+	| { type: 'message_starred'; data: { message_id?: string; wa_message_id?: string; starred: boolean } }
+	| { type: 'contact_updated_name'; data: { jid: string; name?: string | null } }
+	| { type: 'contacts_reloaded'; data: { reason: string } }
+	| {
+			type: 'reaction_updated';
+			data: {
+				id?: string;
+				message_id: string;
+				reactor_jid: string;
+				is_from_me: boolean;
+				emoji: string;
+				reacted_at?: string;
+			};
 	  };
 
 export type WSEventType = WSEvent['type'];

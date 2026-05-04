@@ -65,6 +65,14 @@ type ContactRepository interface {
 	UpdateAssignment(ctx context.Context, id uuid.UUID, agentID *uuid.UUID) (*domain.Contact, error)
 	// Count mengembalikan total contact (untuk dashboard admin).
 	Count(ctx context.Context) (int, error)
+	// UpdatePinned / UpdateArchived / UpdateMuteUntil: synced dari AppState
+	// event whatsmeow. Menerima JID string (bukan UUID) karena event-nya
+	// datang dari WhatsApp, kita find by JID lalu update.
+	UpdatePinned(ctx context.Context, jid string, pinned bool) error
+	UpdateArchived(ctx context.Context, jid string, archived bool) error
+	UpdateMuteUntil(ctx context.Context, jid string, until *time.Time) error
+	// UpdateName update kolom name (saved contact dari address book phone).
+	UpdateName(ctx context.Context, jid string, name *string) error
 }
 
 type contactRepo struct {
@@ -92,7 +100,9 @@ func (r *contactRepo) Upsert(ctx context.Context, c *domain.Contact) (*domain.Co
 			last_seen_at = COALESCE(EXCLUDED.last_seen_at, contacts.last_seen_at, NOW()),
 			updated_at   = NOW()
 		RETURNING id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at,
-				  assigned_agent_id, assigned_at, created_at, updated_at`
+				  assigned_agent_id, assigned_at,
+				  is_pinned, is_archived, mute_until,
+				  created_at, updated_at`
 
 	var out domain.Contact
 	err := r.pool.QueryRow(ctx, q,
@@ -108,6 +118,7 @@ func (r *contactRepo) Upsert(ctx context.Context, c *domain.Contact) (*domain.Co
 		&out.ID, &out.JID, &out.IsGroup, &out.Phone, &out.Name, &out.PushName,
 		&out.AvatarURL, &out.LastSeenAt,
 		&out.AssignedAgentID, &out.AssignedAt,
+		&out.IsPinned, &out.IsArchived, &out.MuteUntil,
 		&out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
@@ -127,13 +138,16 @@ func (r *contactRepo) UpdateAssignment(ctx context.Context, id uuid.UUID, agentI
 		    updated_at        = NOW()
 		WHERE id = $1
 		RETURNING id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at,
-				  assigned_agent_id, assigned_at, created_at, updated_at`
+				  assigned_agent_id, assigned_at,
+				  is_pinned, is_archived, mute_until,
+				  created_at, updated_at`
 
 	var out domain.Contact
 	err := r.pool.QueryRow(ctx, q, id, agentID).Scan(
 		&out.ID, &out.JID, &out.IsGroup, &out.Phone, &out.Name, &out.PushName,
 		&out.AvatarURL, &out.LastSeenAt,
 		&out.AssignedAgentID, &out.AssignedAt,
+		&out.IsPinned, &out.IsArchived, &out.MuteUntil,
 		&out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
@@ -143,6 +157,46 @@ func (r *contactRepo) UpdateAssignment(ctx context.Context, id uuid.UUID, agentI
 		return nil, fmt.Errorf("update assignment: %w", err)
 	}
 	return &out, nil
+}
+
+// UpdatePinned pin/unpin contact by JID.
+func (r *contactRepo) UpdatePinned(ctx context.Context, jid string, pinned bool) error {
+	const q = `UPDATE contacts SET is_pinned = $2, updated_at = NOW() WHERE jid = $1`
+	_, err := r.pool.Exec(ctx, q, jid, pinned)
+	if err != nil {
+		return fmt.Errorf("update pinned: %w", err)
+	}
+	return nil
+}
+
+// UpdateArchived archive/unarchive contact by JID.
+func (r *contactRepo) UpdateArchived(ctx context.Context, jid string, archived bool) error {
+	const q = `UPDATE contacts SET is_archived = $2, updated_at = NOW() WHERE jid = $1`
+	_, err := r.pool.Exec(ctx, q, jid, archived)
+	if err != nil {
+		return fmt.Errorf("update archived: %w", err)
+	}
+	return nil
+}
+
+// UpdateMuteUntil set mute_until (nil = unmute).
+func (r *contactRepo) UpdateMuteUntil(ctx context.Context, jid string, until *time.Time) error {
+	const q = `UPDATE contacts SET mute_until = $2, updated_at = NOW() WHERE jid = $1`
+	_, err := r.pool.Exec(ctx, q, jid, until)
+	if err != nil {
+		return fmt.Errorf("update mute_until: %w", err)
+	}
+	return nil
+}
+
+// UpdateName set saved contact name (dari address book phone).
+func (r *contactRepo) UpdateName(ctx context.Context, jid string, name *string) error {
+	const q = `UPDATE contacts SET name = $2, updated_at = NOW() WHERE jid = $1`
+	_, err := r.pool.Exec(ctx, q, jid, name)
+	if err != nil {
+		return fmt.Errorf("update name: %w", err)
+	}
+	return nil
 }
 
 // Count mengembalikan total contact (untuk metric dashboard admin).
@@ -200,7 +254,22 @@ const selectContactCols = `
 	           AND NOT (m.read_by @> ARRAY[$AGENT$::text])
 	     ), 0)
 	END AS unread_count_for_me,
-	c.created_at, c.updated_at`
+	CASE WHEN $AGENT$::text = '' THEN 0
+	     ELSE COALESCE((
+	         SELECT COUNT(*) FROM messages m
+	         WHERE m.contact_id = c.id
+	           AND m.is_from_me = FALSE
+	           AND m.mentions_me = TRUE
+	           AND NOT (m.read_by @> ARRAY[$AGENT$::text])
+	     ), 0)
+	END AS mention_unread_count_for_me,
+	c.is_pinned, c.is_archived, c.mute_until,
+	c.created_at, c.updated_at,
+	lm.content AS last_message_preview,
+	lm.message_type AS last_message_type,
+	lm.is_from_me AS last_message_from_me,
+	lm.timestamp AS last_message_at,
+	lm.sender_name AS last_message_sender_name`
 
 // agentIDStr returns string form of agentID atau empty string kalau Nil
 // (artinya: tidak hitung unread, biar SQL hemat).
@@ -211,13 +280,33 @@ func agentIDStr(id uuid.UUID) string {
 	return id.String()
 }
 
+// lateralLastMessage adalah LATERAL join ke pesan terakhir per contact,
+// dipakai untuk denormalize last-message preview di sidebar. Kita ambil
+// content, type, from_me, timestamp, dan sender_name (full name agent
+// kalau outgoing). Untuk incoming group, sender_name diisi dari push_name
+// atau participant_jid supaya FE bisa tampilkan "[Nama]: pesan".
+const lateralLastMessage = `
+	LEFT JOIN LATERAL (
+		SELECT m.content, m.message_type, m.is_from_me, m.timestamp,
+			CASE
+				WHEN m.is_from_me THEN u.full_name
+				WHEN c.is_group THEN COALESCE(m.participant_pushname, NULLIF(split_part(m.participant_jid, '@', 1), ''))
+				ELSE NULL
+			END AS sender_name
+		FROM messages m
+		LEFT JOIN users u ON u.id = m.sender_id
+		WHERE m.contact_id = c.id
+		ORDER BY m.timestamp DESC
+		LIMIT 1
+	) lm ON TRUE`
+
 func (r *contactRepo) FindByID(ctx context.Context, id, agentID uuid.UUID) (*domain.Contact, error) {
-	q := `SELECT ` + replaceAgentParam(selectContactCols, "$2") + ` FROM contacts c WHERE c.id = $1`
+	q := `SELECT ` + replaceAgentParam(selectContactCols, "$2") + ` FROM contacts c ` + lateralLastMessage + ` WHERE c.id = $1`
 	return r.scanOne(r.pool.QueryRow(ctx, q, id, agentIDStr(agentID)))
 }
 
 func (r *contactRepo) FindByJID(ctx context.Context, jid string, agentID uuid.UUID) (*domain.Contact, error) {
-	q := `SELECT ` + replaceAgentParam(selectContactCols, "$2") + ` FROM contacts c WHERE c.jid = $1`
+	q := `SELECT ` + replaceAgentParam(selectContactCols, "$2") + ` FROM contacts c ` + lateralLastMessage + ` WHERE c.jid = $1`
 	return r.scanOne(r.pool.QueryRow(ctx, q, jid, agentIDStr(agentID)))
 }
 
@@ -296,8 +385,9 @@ func (r *contactRepo) List(ctx context.Context, opts ContactListOpts) ([]*domain
 
 	q := `SELECT ` + replaceAgentParam(selectContactCols, agentRef) + `
 		FROM contacts c
+		` + lateralLastMessage + `
 		` + where + `
-		ORDER BY c.last_seen_at DESC NULLS LAST, c.updated_at DESC
+		ORDER BY c.is_pinned DESC, COALESCE(lm.timestamp, c.updated_at) DESC
 		LIMIT ` + limitRef + ` OFFSET ` + offsetRef
 
 	rows, err := r.pool.Query(ctx, q, mainArgs...)
@@ -333,7 +423,11 @@ func (r *contactRepo) scanOne(row pgx.Row) (*domain.Contact, error) {
 		&c.AvatarURL, &c.LastSeenAt,
 		&c.AssignedAgentID, &c.AssignedAt,
 		&c.UnreadCountForMe,
+		&c.MentionUnreadCountForMe,
+		&c.IsPinned, &c.IsArchived, &c.MuteUntil,
 		&c.CreatedAt, &c.UpdatedAt,
+		&c.LastMessagePreview, &c.LastMessageType, &c.LastMessageFromMe,
+		&c.LastMessageAt, &c.LastMessageSenderName,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -354,7 +448,11 @@ func (r *contactRepo) scanOneRows(rows pgx.Rows) (*domain.Contact, error) {
 		&c.AvatarURL, &c.LastSeenAt,
 		&c.AssignedAgentID, &c.AssignedAt,
 		&c.UnreadCountForMe,
+		&c.MentionUnreadCountForMe,
+		&c.IsPinned, &c.IsArchived, &c.MuteUntil,
 		&c.CreatedAt, &c.UpdatedAt,
+		&c.LastMessagePreview, &c.LastMessageType, &c.LastMessageFromMe,
+		&c.LastMessageAt, &c.LastMessageSenderName,
 	)
 	if err != nil {
 		return nil, err

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
@@ -38,6 +40,17 @@ type EventHandler interface {
 	OnChatPresence(ctx context.Context, evt *events.ChatPresence)
 	OnPresence(ctx context.Context, evt *events.Presence)
 	OnReceipt(ctx context.Context, evt *events.Receipt)
+	// Group lifecycle events.
+	OnGroupInfo(ctx context.Context, evt *events.GroupInfo)
+	OnJoinedGroup(ctx context.Context, evt *events.JoinedGroup)
+	OnPicture(ctx context.Context, evt *events.Picture)
+	// AppState (multi-device sync) events.
+	OnPin(ctx context.Context, evt *events.Pin)
+	OnMute(ctx context.Context, evt *events.Mute)
+	OnArchive(ctx context.Context, evt *events.Archive)
+	OnMarkChatAsRead(ctx context.Context, evt *events.MarkChatAsRead)
+	OnStar(ctx context.Context, evt *events.Star)
+	OnContact(ctx context.Context, evt *events.Contact)
 }
 
 // Manager adalah singleton untuk satu akun WhatsApp aktif.
@@ -254,6 +267,24 @@ func (m *Manager) dispatch(rawEvt interface{}) {
 		m.handler.OnPresence(ctx, evt)
 	case *events.Receipt:
 		m.handler.OnReceipt(ctx, evt)
+	case *events.GroupInfo:
+		m.handler.OnGroupInfo(ctx, evt)
+	case *events.JoinedGroup:
+		m.handler.OnJoinedGroup(ctx, evt)
+	case *events.Picture:
+		m.handler.OnPicture(ctx, evt)
+	case *events.Pin:
+		m.handler.OnPin(ctx, evt)
+	case *events.Mute:
+		m.handler.OnMute(ctx, evt)
+	case *events.Archive:
+		m.handler.OnArchive(ctx, evt)
+	case *events.MarkChatAsRead:
+		m.handler.OnMarkChatAsRead(ctx, evt)
+	case *events.Star:
+		m.handler.OnStar(ctx, evt)
+	case *events.Contact:
+		m.handler.OnContact(ctx, evt)
 	}
 }
 
@@ -317,6 +348,18 @@ func (m *Manager) Client() *whatsmeow.Client {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.client
+}
+
+// OwnJID mengembalikan non-AD JID akun WhatsApp kita (mis. "62812...@s.whatsapp.net").
+// Return string kosong kalau belum pair / belum connect. Aman dipanggil dari
+// goroutine handler — pakai RLock seperti accessor lain.
+func (m *Manager) OwnJID() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.client == nil || m.client.Store == nil || m.client.Store.ID == nil {
+		return ""
+	}
+	return m.client.Store.ID.ToNonAD().String()
 }
 
 func (m *Manager) setState(s State) {
@@ -394,6 +437,35 @@ func buildQuoteContextInfo(q *QuoteRef) *waE2E.ContextInfo {
 		ci.RemoteJID = proto.String(q.RemoteJID)
 	}
 	return ci
+}
+
+// statusBroadcastJID adalah JID khusus untuk posting WhatsApp Status/Story.
+var statusBroadcastJID = types.JID{User: "status", Server: "broadcast"}
+
+// SendStatusText memposting status teks (story). Kalau backgroundARGB != 0,
+// status dirender dengan background warna penuh (seperti WA "Ketik status").
+// Return: wa_message_id, server timestamp, error.
+func (m *Manager) SendStatusText(ctx context.Context, text string, backgroundARGB uint32) (string, time.Time, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	var msg *waE2E.Message
+	if backgroundARGB != 0 {
+		msg = &waE2E.Message{
+			ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:           proto.String(text),
+				BackgroundArgb: proto.Uint32(backgroundARGB),
+			},
+		}
+	} else {
+		msg = &waE2E.Message{Conversation: proto.String(text)}
+	}
+	resp, err := c.SendMessage(ctx, statusBroadcastJID, msg)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("send status: %w", err)
+	}
+	return resp.ID, resp.Timestamp, nil
 }
 
 // SendTyping mengirim chat presence (typing/paused) ke kontak. Dipanggil saat
@@ -601,4 +673,381 @@ func (m *Manager) SubscribePresence(ctx context.Context, jidStr string) error {
 		return fmt.Errorf("parse jid: %w", err)
 	}
 	return c.SubscribePresence(ctx, jid)
+}
+
+// =====================================================================
+// Group management wrappers
+// =====================================================================
+
+// ParticipantAction adalah aksi yang valid untuk UpdateGroupParticipants.
+type ParticipantAction string
+
+const (
+	ParticipantActionAdd     ParticipantAction = "add"
+	ParticipantActionRemove  ParticipantAction = "remove"
+	ParticipantActionPromote ParticipantAction = "promote"
+	ParticipantActionDemote  ParticipantAction = "demote"
+)
+
+// requireConnectedClient adalah helper internal: lock-free RLock + cek state +
+// return *whatsmeow.Client yang siap pakai. Dipakai di hampir semua wrapper
+// supaya tidak duplicate boilerplate.
+func (m *Manager) requireConnectedClient() (*whatsmeow.Client, error) {
+	m.mu.RLock()
+	c := m.client
+	m.mu.RUnlock()
+	if c == nil || !c.IsConnected() {
+		return nil, errors.New("whatsapp tidak terhubung")
+	}
+	return c, nil
+}
+
+// GetGroupInfo mengambil metadata group (nama, topic, participants, settings).
+func (m *Manager) GetGroupInfo(ctx context.Context, jidStr string) (*types.GroupInfo, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return nil, err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return nil, fmt.Errorf("parse jid: %w", err)
+	}
+	if jid.Server != types.GroupServer {
+		return nil, fmt.Errorf("jid bukan group: %s", jidStr)
+	}
+	return c.GetGroupInfo(ctx, jid)
+}
+
+// GetJoinedGroups mengambil semua group yang kita ikuti.
+func (m *Manager) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return nil, err
+	}
+	return c.GetJoinedGroups(ctx)
+}
+
+// CreateGroup membuat group baru. participants boleh kosong (group hanya kita)
+// atau berisi JID member awal. Server otomatis menambahkan kita sendiri.
+func (m *Manager) CreateGroup(ctx context.Context, name string, participants []string) (*types.GroupInfo, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		return nil, errors.New("nama group wajib diisi")
+	}
+	jids := make([]types.JID, 0, len(participants))
+	for _, p := range participants {
+		j, perr := types.ParseJID(p)
+		if perr != nil {
+			return nil, fmt.Errorf("parse participant jid %q: %w", p, perr)
+		}
+		jids = append(jids, j)
+	}
+	req := whatsmeow.ReqCreateGroup{Name: name, Participants: jids}
+	return c.CreateGroup(ctx, req)
+}
+
+// LeaveGroup keluar dari group.
+func (m *Manager) LeaveGroup(ctx context.Context, jidStr string) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("parse jid: %w", err)
+	}
+	return c.LeaveGroup(ctx, jid)
+}
+
+// SetGroupName mengganti nama group.
+func (m *Manager) SetGroupName(ctx context.Context, jidStr, name string) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("parse jid: %w", err)
+	}
+	return c.SetGroupName(ctx, jid, name)
+}
+
+// SetGroupTopic mengganti deskripsi/topic group. previousID dan newID boleh
+// kosong (whatsmeow akan generate ID baru).
+func (m *Manager) SetGroupTopic(ctx context.Context, jidStr, topic string) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("parse jid: %w", err)
+	}
+	return c.SetGroupTopic(ctx, jid, "", "", topic)
+}
+
+// SetGroupPhoto upload foto profil group baru. Pass data=nil untuk hapus foto.
+// Return picture ID baru (kalau set) atau empty string (kalau remove).
+func (m *Manager) SetGroupPhoto(ctx context.Context, jidStr string, data []byte) (string, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return "", err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return "", fmt.Errorf("parse jid: %w", err)
+	}
+	return c.SetGroupPhoto(ctx, jid, data)
+}
+
+// UpdateGroupParticipants menambah / mengeluarkan / promote / demote member.
+// participants list = JID lengkap (misal "62812...@s.whatsapp.net").
+func (m *Manager) UpdateGroupParticipants(
+	ctx context.Context,
+	groupJID string,
+	participants []string,
+	action ParticipantAction,
+) ([]types.GroupParticipant, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return nil, err
+	}
+	jid, err := types.ParseJID(groupJID)
+	if err != nil {
+		return nil, fmt.Errorf("parse group jid: %w", err)
+	}
+	jids := make([]types.JID, 0, len(participants))
+	for _, p := range participants {
+		j, perr := types.ParseJID(p)
+		if perr != nil {
+			return nil, fmt.Errorf("parse participant jid %q: %w", p, perr)
+		}
+		jids = append(jids, j)
+	}
+	var waAction whatsmeow.ParticipantChange
+	switch action {
+	case ParticipantActionAdd:
+		waAction = whatsmeow.ParticipantChangeAdd
+	case ParticipantActionRemove:
+		waAction = whatsmeow.ParticipantChangeRemove
+	case ParticipantActionPromote:
+		waAction = whatsmeow.ParticipantChangePromote
+	case ParticipantActionDemote:
+		waAction = whatsmeow.ParticipantChangeDemote
+	default:
+		return nil, fmt.Errorf("unknown participant action: %s", action)
+	}
+	return c.UpdateGroupParticipants(ctx, jid, jids, waAction)
+}
+
+// GetGroupInviteLink mengambil link invite group. reset=true akan revoke link
+// lama dan generate yang baru (admin only).
+func (m *Manager) GetGroupInviteLink(ctx context.Context, jidStr string, reset bool) (string, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return "", err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return "", fmt.Errorf("parse jid: %w", err)
+	}
+	return c.GetGroupInviteLink(ctx, jid, reset)
+}
+
+// =====================================================================
+// AppState wrappers (pin / mute / archive / mark-read)
+// =====================================================================
+
+// SendReaction mengirim reaksi emoji ke pesan. emoji="" → hapus reaksi.
+// chatJID: JID chat (DM/group). senderJID: pengirim asli pesan target
+// (buat DM: chatJID; group: participant JID; outgoing: own JID).
+// messageID: wa_message_id target.
+func (m *Manager) SendReaction(
+	ctx context.Context,
+	chatJIDStr, senderJIDStr, messageID, emoji string,
+	fromMe bool,
+) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	chatJID, err := types.ParseJID(chatJIDStr)
+	if err != nil {
+		return fmt.Errorf("parse chat jid: %w", err)
+	}
+	senderJID, err := types.ParseJID(senderJIDStr)
+	if err != nil {
+		return fmt.Errorf("parse sender jid: %w", err)
+	}
+	// ReactionMessage.Key.FromMe harus match asal pesan target.
+	reaction := c.BuildReaction(chatJID, senderJID, messageID, emoji)
+	if reaction.ReactionMessage != nil && reaction.ReactionMessage.Key != nil {
+		v := fromMe
+		reaction.ReactionMessage.Key.FromMe = &v
+	}
+	_, err = c.SendMessage(ctx, chatJID, reaction)
+	return err
+}
+
+// GetAllSavedContacts mengembalikan semua entry address book yang tersimpan
+// di device store (dipopulasikan lewat AppState contact action). Dipakai saat
+// post-login untuk bulk-import nama tersimpan ke DB kita.
+func (m *Manager) GetAllSavedContacts(ctx context.Context) (map[types.JID]types.ContactInfo, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return nil, err
+	}
+	return c.Store.Contacts.GetAllContacts(ctx)
+}
+
+// SendStar mengirim AppState patch untuk star/unstar pesan. Sync ke semua
+// device (WA HP, WA Web official) lewat action primary-version.
+//
+// chatJID: JID chat tempat pesan berada (DM / group).
+// senderJID: JID pengirim asli pesan — untuk DM biasanya sama dengan chatJID
+// untuk incoming, atau own JID untuk outgoing. Biar pemanggil yang tentukan.
+// messageID: wa_message_id pesan target.
+// fromMe: true kalau pesan outgoing kita.
+// starred: true = star, false = unstar.
+func (m *Manager) SendStar(
+	ctx context.Context,
+	chatJIDStr, senderJIDStr, messageID string,
+	fromMe, starred bool,
+) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	chatJID, err := types.ParseJID(chatJIDStr)
+	if err != nil {
+		return fmt.Errorf("parse chat jid: %w", err)
+	}
+	senderJID, err := types.ParseJID(senderJIDStr)
+	if err != nil {
+		return fmt.Errorf("parse sender jid: %w", err)
+	}
+	patch := appstate.BuildStar(chatJID, senderJID, messageID, fromMe, starred)
+	return c.SendAppState(ctx, patch)
+}
+
+// SendPin mengirim AppState patch untuk pin/unpin chat. Sync ke semua device
+// (HP + WA Web official).
+func (m *Manager) SendPin(ctx context.Context, jidStr string, pin bool) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("parse jid: %w", err)
+	}
+	patch := appstate.BuildPin(jid, pin)
+	return c.SendAppState(ctx, patch)
+}
+
+// SendMute mengirim AppState patch untuk mute/unmute chat sampai timestamp
+// tertentu. until=nil berarti UNMUTE. Forever = waktu jauh di masa depan
+// (mis. tahun 2099); kita biarkan caller yang tentukan.
+func (m *Manager) SendMute(ctx context.Context, jidStr string, until *time.Time) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("parse jid: %w", err)
+	}
+	if until == nil {
+		patch := appstate.BuildMute(jid, false, 0)
+		return c.SendAppState(ctx, patch)
+	}
+	// Whatsmeow BuildMuteAbs accepts unix-millis pointer; convert.
+	ms := until.UnixMilli()
+	patch := appstate.BuildMuteAbs(jid, true, &ms)
+	return c.SendAppState(ctx, patch)
+}
+
+// SendArchive mengirim AppState patch untuk archive/unarchive chat. Butuh
+// referensi pesan terakhir di chat. Kalau tidak ada (chat baru/empty),
+// pass lastMessageTs = time.Time{} dan lastMessageKey = nil.
+func (m *Manager) SendArchive(
+	ctx context.Context,
+	jidStr string,
+	archive bool,
+	lastMessageTs time.Time,
+	lastMessageID string,
+	lastMessageFromMe bool,
+) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("parse jid: %w", err)
+	}
+	patch := appstate.BuildArchive(jid, archive, lastMessageTs, buildMessageKey(jid, lastMessageID, lastMessageFromMe))
+	return c.SendAppState(ctx, patch)
+}
+
+// SendMarkChatAsRead set marker baca pada chat (mempropagasi read state ke
+// device lain via app state). Setara dengan tap "Mark as read" di WA HP.
+func (m *Manager) SendMarkChatAsRead(
+	ctx context.Context,
+	jidStr string,
+	read bool,
+	lastMessageTs time.Time,
+	lastMessageID string,
+	lastMessageFromMe bool,
+) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("parse jid: %w", err)
+	}
+	patch := appstate.BuildMarkChatAsRead(jid, read, lastMessageTs, buildMessageKey(jid, lastMessageID, lastMessageFromMe))
+	return c.SendAppState(ctx, patch)
+}
+
+// buildMessageKey membuat *waCommon.MessageKey untuk app-state patches yang
+// butuh referensi pesan terakhir (BuildArchive, BuildMarkChatAsRead). Kalau
+// id="" return nil (skip — whatsmeow tetap terima patch tanpa key untuk chat
+// kosong).
+func buildMessageKey(chat types.JID, id string, fromMe bool) *waCommon.MessageKey {
+	if id == "" {
+		return nil
+	}
+	remote := chat.String()
+	idCopy := id
+	fromMeCopy := fromMe
+	return &waCommon.MessageKey{
+		RemoteJID: &remote,
+		FromMe:    &fromMeCopy,
+		ID:        &idCopy,
+	}
+}
+
+// JoinGroupWithLink ikut group via invite code (tanpa prefix "https://chat.whatsapp.com/").
+// Return JID group yang baru dimasuki.
+func (m *Manager) JoinGroupWithLink(ctx context.Context, code string) (string, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return "", err
+	}
+	// Strip prefix umum kalau user copy full URL.
+	const prefix = "https://chat.whatsapp.com/"
+	if len(code) > len(prefix) && code[:len(prefix)] == prefix {
+		code = code[len(prefix):]
+	}
+	jid, err := c.JoinGroupWithLink(ctx, code)
+	if err != nil {
+		return "", err
+	}
+	return jid.String(), nil
 }

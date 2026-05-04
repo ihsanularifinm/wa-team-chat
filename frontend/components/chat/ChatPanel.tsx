@@ -1,11 +1,12 @@
 'use client';
 
 import * as React from 'react';
-import { MessageSquare, MoreVertical, UserCheck, UserMinus, Tag as TagIcon } from 'lucide-react';
+import { Archive, ArchiveRestore, Bell, BellOff, MessageSquare, MoreVertical, Pin, PinOff, UserCheck, UserMinus, Tag as TagIcon } from 'lucide-react';
 
 import { Avatar } from '@/components/ui/Avatar';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { GroupInfoPanel } from '@/components/chat/GroupInfoPanel';
 import { MessageBubble } from '@/components/chat/MessageBubble';
 import { MessageInput } from '@/components/chat/MessageInput';
 import { TagPills } from '@/components/chat/TagPills';
@@ -30,6 +31,7 @@ export function ChatPanel() {
 	const activeId = useContactsStore((s) => s.activeId);
 	const contact = useContactsStore((s) => (s.activeId ? s.byId[s.activeId] : null));
 	const clearUnread = useContactsStore((s) => s.clearUnread);
+	const setActive = useContactsStore((s) => s.setActive);
 
 	const messages = useMessagesStore((s) => (activeId ? s.byContact[activeId] || EMPTY_MESSAGES : EMPTY_MESSAGES));
 	const loadMessages = useMessagesStore((s) => s.load);
@@ -44,6 +46,7 @@ export function ChatPanel() {
 	const [replyTo, setReplyTo] = React.useState<Message | null>(null);
 	const [typing, setTyping] = React.useState(false);
 	const [showMenu, setShowMenu] = React.useState(false);
+	const [showGroupInfo, setShowGroupInfo] = React.useState(false);
 	const scrollRef = React.useRef<HTMLDivElement>(null);
 
 	// Load messages saat contact berubah
@@ -75,6 +78,23 @@ export function ChatPanel() {
 		});
 		return unsub;
 	}, [wsManager, contact]);
+
+	// ESC menutup chat aktif (parity dengan WA Web). Skip kalau fokus ada di
+	// input/textarea/contentEditable supaya draft pesan / search query tidak
+	// hilang accidentally.
+	React.useEffect(() => {
+		if (!activeId) return;
+		function onKey(e: KeyboardEvent) {
+			if (e.key !== 'Escape') return;
+			const tgt = e.target as HTMLElement | null;
+			if (!tgt) return;
+			const tag = tgt.tagName;
+			if (tag === 'INPUT' || tag === 'TEXTAREA' || tgt.isContentEditable) return;
+			setActive(null);
+		}
+		window.addEventListener('keydown', onKey);
+		return () => window.removeEventListener('keydown', onKey);
+	}, [activeId, setActive]);
 
 	if (!contact) {
 		return (
@@ -130,15 +150,50 @@ export function ChatPanel() {
 		}
 	}
 
+	async function togglePin() {
+		if (!contact) return;
+		try {
+			await contactsApi.pin(contact.id, !contact.is_pinned);
+			setShowMenu(false);
+		} catch (e) {
+			alert((e as Error).message);
+		}
+	}
+
+	async function toggleMute() {
+		if (!contact) return;
+		try {
+			// Toggle: muted → unmute; unmuted → mute forever (WA app default 8h picker tidak ada → MVP: forever).
+			if (contact.mute_until) {
+				await contactsApi.mute(contact.id, null, false);
+			} else {
+				await contactsApi.mute(contact.id, null, true);
+			}
+			setShowMenu(false);
+		} catch (e) {
+			alert((e as Error).message);
+		}
+	}
+
+	async function toggleArchive() {
+		if (!contact) return;
+		try {
+			await contactsApi.archive(contact.id, !contact.is_archived);
+			setShowMenu(false);
+		} catch (e) {
+			alert((e as Error).message);
+		}
+	}
+
 	return (
-		<div className="flex h-full flex-1 flex-col bg-wa-panel">
+		<div className="relative flex h-full flex-1 flex-col bg-wa-panel">
 			{/* Header */}
 			<div className="flex items-center gap-3 border-b border-wa-divider bg-white px-4 py-3 shadow-sm">
 				<Avatar src={contact.avatar_url} name={display} isGroup={contact.is_group} size={40} />
-				<div className="min-w-0 flex-1">
+				<button onClick={() => contact.is_group && setShowGroupInfo(true)} className={'min-w-0 flex-1 text-left ' + (contact.is_group ? 'cursor-pointer hover:opacity-80' : 'cursor-default')} disabled={!contact.is_group}>
 					<div className="truncate text-sm font-medium text-wa-text">{display}</div>
-					<div className="truncate text-xs text-wa-subtext">{typing ? 'mengetik...' : contact.last_seen_at ? 'last seen ' + formatRelative(contact.last_seen_at) : jidToPhone(contact.jid)}</div>
-				</div>
+					<div className="truncate text-xs text-wa-subtext">{typing ? 'mengetik...' : contact.is_group ? 'Klik untuk lihat info group' : contact.last_seen_at ? 'last seen ' + formatRelative(contact.last_seen_at) : jidToPhone(contact.jid)}</div>
+				</button>
 
 				<div className="flex items-center gap-2">
 					{isUnassigned ? (
@@ -159,6 +214,20 @@ export function ChatPanel() {
 						</button>
 						{showMenu && (
 							<div className="absolute right-0 top-full z-10 mt-1 w-64 rounded-md border border-wa-divider bg-white p-2 shadow-lg">
+								{/* Chat actions */}
+								<button onClick={togglePin} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm text-wa-text hover:bg-wa-panel">
+									{contact.is_pinned ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
+									{contact.is_pinned ? 'Unpin chat' : 'Pin chat'}
+								</button>
+								<button onClick={toggleMute} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm text-wa-text hover:bg-wa-panel">
+									{contact.mute_until ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
+									{contact.mute_until ? 'Unmute notifications' : 'Mute notifications'}
+								</button>
+								<button onClick={toggleArchive} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm text-wa-text hover:bg-wa-panel">
+									{contact.is_archived ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
+									{contact.is_archived ? 'Unarchive chat' : 'Archive chat'}
+								</button>
+								<div className="my-1 border-t border-wa-divider" />
 								<div className="mb-1 px-2 text-xs font-medium text-wa-subtext">
 									<TagIcon className="mr-1 inline h-3 w-3" />
 									Tags
@@ -212,6 +281,9 @@ export function ChatPanel() {
 
 			{/* Input */}
 			<MessageInput contactId={contact.id} replyTo={replyTo} onClearReply={() => setReplyTo(null)} />
+
+			{/* Group info slide-over */}
+			{contact.is_group && <GroupInfoPanel contact={contact} open={showGroupInfo} onClose={() => setShowGroupInfo(false)} />}
 		</div>
 	);
 }

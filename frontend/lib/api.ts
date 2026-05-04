@@ -1,7 +1,7 @@
 // Thin fetch wrapper untuk REST API backend.
 // Header Authorization disuntik otomatis dari authStore (kalau ada token).
 
-import type { AdminStats, Contact, ContactListResponse, LoginResponse, Message, MessageListResponse, Paginated, Role, Tag, User, WAQR, WAStatus } from '@/types/api';
+import type { AdminStats, Contact, ContactListResponse, LoginResponse, Message, MessageListResponse, MessageReaction, MessageTemplate, Paginated, Role, Status, Tag, User, WAQR, WAStatus } from '@/types/api';
 
 // getToken: hindari import circular dengan store. Auth store harus
 // memanggil setToken setiap perubahan supaya helper ini bisa dipakai
@@ -124,6 +124,36 @@ export const contacts = {
 			body: JSON.stringify({ tag_id: tagId }),
 		}),
 	detachTag: (id: string, tagId: string) => req<{ message: string }>('/api/contacts/' + id + '/tags/' + tagId, { method: 'DELETE' }),
+	pin: (id: string, pinned: boolean) =>
+		req<Contact>('/api/contacts/' + id + '/pin', {
+			method: 'POST',
+			body: JSON.stringify({ pinned }),
+		}),
+	mute: (id: string, muteUntil: string | null, forever = false) =>
+		req<Contact>('/api/contacts/' + id + '/mute', {
+			method: 'POST',
+			body: JSON.stringify({ mute_until: muteUntil, forever }),
+		}),
+	archive: (id: string, archived: boolean) =>
+		req<Contact>('/api/contacts/' + id + '/archive', {
+			method: 'POST',
+			body: JSON.stringify({ archived }),
+		}),
+};
+
+// ---------- Messages: star + react ----------
+export const messages = {
+	setStar: (id: string, starred: boolean) =>
+		req<Message>('/api/messages/' + id + '/star', {
+			method: 'POST',
+			body: JSON.stringify({ starred }),
+		}),
+	listStarred: (limit = 100) => req<{ items: Message[] }>('/api/messages/starred?limit=' + limit),
+	react: (id: string, emoji: string) =>
+		req<MessageReaction | { deleted: boolean; message_id: string }>('/api/messages/' + id + '/react', {
+			method: 'POST',
+			body: JSON.stringify({ emoji }),
+		}),
 };
 
 // ---------- Tags ----------
@@ -180,6 +210,108 @@ export const users = {
 // ---------- Admin (cross-cutting metrics) ----------
 export const admin = {
 	stats: () => req<AdminStats>('/api/admin/stats'),
+};
+
+// ---------- Statuses (stories 24h) ----------
+export const statuses = {
+	list: (limit = 100) => req<{ items: Status[]; limit: number }>('/api/statuses?limit=' + limit),
+	mine: (limit = 50) => req<{ items: Status[]; limit: number }>('/api/statuses/mine?limit=' + limit),
+	post: (text: string, backgroundColor?: string) =>
+		req<Status>('/api/statuses', {
+			method: 'POST',
+			body: JSON.stringify({ text, background_color: backgroundColor }),
+		}),
+};
+
+// ---------- Templates (quick reply shortcuts) ----------
+export const templates = {
+	list: () => req<{ items: MessageTemplate[] }>('/api/templates'),
+	create: (payload: { shortcut: string; title: string; body: string; team_wide?: boolean }) => req<MessageTemplate>('/api/templates', { method: 'POST', body: JSON.stringify(payload) }),
+	update: (id: string, payload: { shortcut: string; title: string; body: string }) => req<MessageTemplate>('/api/templates/' + id, { method: 'PATCH', body: JSON.stringify(payload) }),
+	remove: (id: string) => req<{ message: string }>('/api/templates/' + id, { method: 'DELETE' }),
+};
+
+// ---------- Groups ----------
+
+// GroupParticipant adalah bentuk participant yang dikembalikan whatsmeow.
+// Field langsung di-mirror dari types.GroupParticipant (subset yang kita butuh).
+export interface GroupParticipant {
+	JID: string;
+	LID?: string;
+	IsAdmin: boolean;
+	IsSuperAdmin: boolean;
+	JoinedAt?: string;
+	DisplayName?: string;
+	Error?: number;
+	AddRequest?: unknown;
+}
+
+export interface GroupInfoResponse {
+	JID: string;
+	OwnerJID: string;
+	Name: string;
+	NameSetAt?: string;
+	Topic?: string;
+	TopicSetAt?: string;
+	IsAnnounce?: boolean;
+	IsLocked?: boolean;
+	GroupCreated?: string;
+	Participants: GroupParticipant[];
+	ParticipantCount: number;
+	IsParent?: boolean;
+	IsDefaultSubGroup?: boolean;
+	[k: string]: unknown;
+}
+
+export const groups = {
+	create: (name: string, participants: string[]) =>
+		req<Contact>('/api/groups', {
+			method: 'POST',
+			body: JSON.stringify({ name, participants }),
+		}),
+	join: (code: string) =>
+		req<Contact>('/api/groups/join', {
+			method: 'POST',
+			body: JSON.stringify({ code }),
+		}),
+	info: (id: string) => req<GroupInfoResponse>('/api/groups/' + id + '/info'),
+	rename: (id: string, name: string) =>
+		req<{ name: string }>('/api/groups/' + id + '/name', {
+			method: 'PATCH',
+			body: JSON.stringify({ name }),
+		}),
+	editTopic: (id: string, topic: string) =>
+		req<{ topic: string }>('/api/groups/' + id + '/topic', {
+			method: 'PATCH',
+			body: JSON.stringify({ topic }),
+		}),
+	setPhoto: (id: string, file: File | null) => {
+		const fd = new FormData();
+		if (file) fd.append('file', file);
+		return req<{ updated: boolean }>('/api/groups/' + id + '/photo', { method: 'PATCH', body: fd });
+	},
+	addMembers: (id: string, phones: string[]) =>
+		req<{ action: string; phones: string[] }>('/api/groups/' + id + '/participants/add', {
+			method: 'POST',
+			body: JSON.stringify({ phones }),
+		}),
+	removeMembers: (id: string, phones: string[]) =>
+		req<{ action: string; phones: string[] }>('/api/groups/' + id + '/participants/remove', {
+			method: 'POST',
+			body: JSON.stringify({ phones }),
+		}),
+	promoteMembers: (id: string, phones: string[]) =>
+		req<{ action: string; phones: string[] }>('/api/groups/' + id + '/participants/promote', {
+			method: 'POST',
+			body: JSON.stringify({ phones }),
+		}),
+	demoteMembers: (id: string, phones: string[]) =>
+		req<{ action: string; phones: string[] }>('/api/groups/' + id + '/participants/demote', {
+			method: 'POST',
+			body: JSON.stringify({ phones }),
+		}),
+	inviteLink: (id: string, reset = false) => req<{ link: string; reset: boolean }>('/api/groups/' + id + '/invite-link' + (reset ? '?reset=true' : '')),
+	leave: (id: string) => req<{ left: boolean }>('/api/groups/' + id, { method: 'DELETE' }),
 };
 
 // Re-export Paginated supaya konsumer bisa import dari satu tempat

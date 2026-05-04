@@ -32,10 +32,12 @@ const avatarFetchTimeout = 20 * time.Second
 //  2. Download media kalau ada (image/audio/video/document/sticker)
 //  3. Insert ke tabel messages
 type MessageHandler struct {
-	contacts repository.ContactRepository
-	messages repository.MessageRepository
-	media    *MediaDownloader
-	notifier Notifier
+	contacts  repository.ContactRepository
+	messages  repository.MessageRepository
+	statuses  repository.StatusRepository
+	reactions repository.ReactionRepository
+	media     *MediaDownloader
+	notifier  Notifier
 
 	// clientFn allows lazy resolution of the underlying whatsmeow client
 	// (Manager owns it; circular reference avoided this way).
@@ -44,11 +46,33 @@ type MessageHandler struct {
 	// avatarFn dipanggil untuk resolve URL profile picture kontak.
 	// Diisi oleh Manager.SetAvatarFn (lihat manager.go) saat wiring.
 	avatarFn func(ctx context.Context, jid string) (string, error)
+
+	// ownJIDFn mengembalikan non-AD JID akun WhatsApp kita sendiri (mis.
+	// "62812...@s.whatsapp.net"). Dipakai untuk deteksi mention/reply ke
+	// kita di pesan group. Return string kosong kalau belum pair.
+	ownJIDFn func() string
+}
+
+// SetStatusRepo menyuntikkan repository untuk persist status messages.
+// Optional — kalau nil, handleStatus akan skip save tapi tetap log.
+func (h *MessageHandler) SetStatusRepo(r repository.StatusRepository) {
+	h.statuses = r
+}
+
+// SetReactionRepo menyuntikkan repository untuk persist reaksi pesan.
+// Optional — kalau nil, reaction event akan di-log & di-skip.
+func (h *MessageHandler) SetReactionRepo(r repository.ReactionRepository) {
+	h.reactions = r
 }
 
 // SetAvatarFn menyuntikkan resolver avatar URL (Manager.GetAvatarURL).
 func (h *MessageHandler) SetAvatarFn(fn func(ctx context.Context, jid string) (string, error)) {
 	h.avatarFn = fn
+}
+
+// SetOwnJIDFn menyuntikkan resolver own JID (Manager.OwnJID).
+func (h *MessageHandler) SetOwnJIDFn(fn func() string) {
+	h.ownJIDFn = fn
 }
 
 // NewMessageHandler membuat handler. clientFn dipanggil saat butuh download media.
@@ -78,6 +102,56 @@ func (h *MessageHandler) SetNotifier(n Notifier) {
 
 func (h *MessageHandler) OnConnected() {
 	log.Printf("[whatsapp] connected to WA server")
+	// Bulk-import saved contact names dari device store. Dipanggil async
+	// supaya tidak blok event dispatch. AppState sync biasanya sudah selesai
+	// saat Connected (server-side history sync juga akan trigger OnContact).
+	go h.importSavedContacts()
+}
+
+// importSavedContacts mengambil semua entry address book dari whatsmeow store
+// (sudah di-sync dari HP) dan update kolom contacts.name di DB kita supaya UI
+// menampilkan nama tersimpan, bukan push_name/phone.
+func (h *MessageHandler) importSavedContacts() {
+	if h.clientFn == nil {
+		return
+	}
+	c := h.clientFn()
+	if c == nil || c.Store == nil || c.Store.Contacts == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	all, err := c.Store.Contacts.GetAllContacts(ctx)
+	if err != nil {
+		log.Printf("[whatsapp] import saved contacts: %v", err)
+		return
+	}
+	var n int
+	for jid, info := range all {
+		// Prioritas FullName > FirstName > BusinessName.
+		var name string
+		switch {
+		case info.FullName != "":
+			name = info.FullName
+		case info.FirstName != "":
+			name = info.FirstName
+		case info.BusinessName != "":
+			name = info.BusinessName
+		}
+		if name == "" {
+			continue
+		}
+		jidStr := jid.ToNonAD().String()
+		if err := h.contacts.UpdateName(ctx, jidStr, &name); err != nil {
+			log.Printf("[whatsapp] import saved name (%s): %v", jidStr, err)
+			continue
+		}
+		n++
+	}
+	if n > 0 {
+		log.Printf("[whatsapp] imported %d saved contact names", n)
+		h.notifier.Notify("contacts_reloaded", map[string]any{"reason": "saved_names_imported"})
+	}
 }
 
 func (h *MessageHandler) OnLoggedOut() {
@@ -232,6 +306,10 @@ func (h *MessageHandler) OnHistorySync(ctx context.Context, evt *events.HistoryS
 				}
 			}
 			msg.QuotedID = h.resolveQuotedID(ctx, webMsg.GetMessage())
+			// Backfill mention/reply detection untuk pesan historis incoming.
+			if !msg.IsFromMe && h.ownJIDFn != nil {
+				msg.MentionsMe = detectMentionsMe(webMsg.GetMessage(), h.ownJIDFn())
+			}
 
 			inserted, err := h.messages.Insert(ctx, msg)
 			if err != nil {
@@ -258,15 +336,17 @@ func (h *MessageHandler) OnHistorySync(ctx context.Context, evt *events.HistoryS
 	}
 }
 
-// OnMessage menyimpan pesan masuk ke DB. Mendukung pesan personal (DM) maupun
-// group (grup di-tandai dengan `is_group=true` dan `participant_jid` diisi).
-// Pesan dari diri sendiri (echo dari device lain) tetap di-skip karena outgoing
-// di-handle oleh ChatUseCase.SendText.
+// OnMessage menyimpan pesan masuk DAN outgoing-echo dari linked device (HP /
+// official WA Web) ke DB. Mendukung pesan personal (DM) maupun group.
+//
+// Untuk pesan dengan `IsFromMe=true`:
+//   - DM:    contact = penerima (evt.Info.Chat), bukan sender (=kita).
+//   - Group: contact = group JID, participant = JID kita sendiri.
+//
+// Idempotent via ON CONFLICT pada wa_message_id — echo dari ChatUseCase.SendText
+// kita sendiri akan ter-dedup otomatis (insert kedua return inserted=false).
 func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 	if evt == nil || evt.Message == nil {
-		return
-	}
-	if evt.Info.IsFromMe {
 		return
 	}
 
@@ -275,15 +355,32 @@ func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 		return
 	}
 
+	// Status messages (stories): evt.Info.Chat.Server == "broadcast" dengan
+	// user "status". Handle terpisah supaya tidak tercampur dengan contacts/messages.
+	if evt.Info.Chat.Server == "broadcast" && evt.Info.Chat.User == "status" {
+		h.handleStatus(ctx, evt)
+		return
+	}
+
+	// Reaction: pesan tipe ReactionMessage → bukan pesan biasa, tapi upsert
+	// ke tabel message_reactions terhadap pesan target. Di-handle di luar
+	// alur contact upsert/insert normal.
+	if rm := evt.Message.GetReactionMessage(); rm != nil {
+		h.handleReaction(ctx, evt, rm)
+		return
+	}
+
 	var (
-		contactJID    string
+		contactJID     string
 		participantJID *string
-		isGroup       = evt.Info.IsGroup
-		pushName      = evt.Info.PushName
-		phone         *string
-		name          *string
+		isGroup        = evt.Info.IsGroup
+		isFromMe       = evt.Info.IsFromMe
+		pushName       = evt.Info.PushName
+		phone          *string
+		name           *string
 	)
 	if isGroup {
+		// Group: contact = group JID, participant = pengirim (kita atau orang lain).
 		contactJID = evt.Info.Chat.String()
 		participant := sender.ToNonAD().String()
 		participantJID = &participant
@@ -296,7 +393,12 @@ func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 				}
 			}
 		}
+	} else if isFromMe {
+		// DM outgoing dari linked device: contact = penerima (Chat), bukan kita.
+		contactJID = evt.Info.Chat.ToNonAD().String()
+		phone = strPtr(evt.Info.Chat.User)
 	} else {
+		// DM incoming: contact = pengirim.
 		contactJID = sender.ToNonAD().String()
 		phone = strPtr(sender.User)
 	}
@@ -320,7 +422,7 @@ func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 		go h.fetchAvatarAsync(contact.ID, contact.JID)
 	}
 
-	msg := buildDomainMessage(contact.ID, evt.Info.ID, false, evt.Info.Timestamp, evt.Message)
+	msg := buildDomainMessage(contact.ID, evt.Info.ID, isFromMe, evt.Info.Timestamp, evt.Message)
 	if msg == nil {
 		log.Printf("[whatsapp] unsupported message type from %s (id=%s)", contactJID, evt.Info.ID)
 		return
@@ -333,7 +435,14 @@ func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 	}
 	msg.QuotedID = h.resolveQuotedID(ctx, evt.Message)
 
-	// Download media untuk pesan live (best-effort).
+	// Mention/reply detection — hanya untuk pesan incoming (kalau kita yang
+	// kirim, tentu tidak relevan untuk badge "@" diri sendiri).
+	if !isFromMe && h.ownJIDFn != nil {
+		msg.MentionsMe = detectMentionsMe(evt.Message, h.ownJIDFn())
+	}
+
+	// Download media untuk pesan live (best-effort). Untuk pesan outgoing dari
+	// device lain, MediaKey biasanya tetap valid — coba download juga.
 	waMsg := evt.Message
 	switch msg.MessageType {
 	case domain.MsgTypeImage:
@@ -354,14 +463,20 @@ func (h *MessageHandler) OnMessage(ctx context.Context, evt *events.Message) {
 		return
 	}
 	if !inserted {
-		// Sudah ada di DB (mis. dari history sync sebelumnya) — skip broadcast.
+		// Sudah ada di DB (mis. echo dari ChatUseCase.SendText, atau history sync).
+		// Skip broadcast supaya tidak duplicate.
 		return
 	}
-	log.Printf("[whatsapp] saved msg id=%s type=%s from=%s group=%v",
-		msg.ID, msg.MessageType, contactJID, isGroup)
+	log.Printf("[whatsapp] saved msg id=%s type=%s from=%s group=%v fromMe=%v",
+		msg.ID, msg.MessageType, contactJID, isGroup, isFromMe)
 
-	// Broadcast ke WS subscriber (frontend agent yang lagi online).
-	h.notifier.Notify("message_in", map[string]any{
+	// Broadcast ke WS subscriber. Outgoing dari linked device → message_out
+	// (konsisten dengan ChatUseCase). Frontend store handle keduanya identik.
+	eventType := "message_in"
+	if isFromMe {
+		eventType = "message_out"
+	}
+	h.notifier.Notify(eventType, map[string]any{
 		"message": msg,
 		"contact": contact,
 	})
@@ -406,6 +521,265 @@ func (h *MessageHandler) OnReceipt(ctx context.Context, evt *events.Receipt) {
 	}
 }
 
+// OnGroupInfo dipanggil saat ada perubahan metadata group (rename, topic,
+// member add/remove, settings). Kita refresh contact name dari whatsmeow dan
+// broadcast ke FE supaya sidebar update.
+func (h *MessageHandler) OnGroupInfo(ctx context.Context, evt *events.GroupInfo) {
+	if evt == nil {
+		return
+	}
+	jidStr := evt.JID.String()
+	// Refetch group info untuk dapat nama terbaru.
+	var name *string
+	if h.clientFn != nil {
+		if c := h.clientFn(); c != nil {
+			if gi, gerr := c.GetGroupInfo(ctx, evt.JID); gerr == nil && gi != nil && gi.Name != "" {
+				n := gi.Name
+				name = &n
+			}
+		}
+	}
+	if name != nil {
+		// Upsert minimal supaya nama terbaru tersimpan tanpa overwrite field lain.
+		if _, err := h.contacts.Upsert(ctx, &domain.Contact{
+			JID:     jidStr,
+			IsGroup: true,
+			Name:    name,
+		}); err != nil {
+			log.Printf("[whatsapp] group info upsert (%s): %v", jidStr, err)
+		}
+	}
+	h.notifier.Notify("group_info_changed", map[string]any{
+		"jid":  jidStr,
+		"name": name,
+	})
+}
+
+// OnJoinedGroup dipanggil saat kita masuk ke group baru (via invite link, dibuat
+// sendiri, atau di-add oleh admin lain). Upsert contact + trigger avatar fetch.
+func (h *MessageHandler) OnJoinedGroup(ctx context.Context, evt *events.JoinedGroup) {
+	if evt == nil {
+		return
+	}
+	jidStr := evt.JID.String()
+	name := evt.GroupName.Name
+	contact, err := h.contacts.Upsert(ctx, &domain.Contact{
+		JID:     jidStr,
+		IsGroup: true,
+		Name:    strPtr(name),
+	})
+	if err != nil {
+		log.Printf("[whatsapp] joined group upsert (%s): %v", jidStr, err)
+		return
+	}
+	if contact.AvatarURL == nil {
+		go h.fetchAvatarAsync(contact.ID, contact.JID)
+	}
+	h.notifier.Notify("group_joined", map[string]any{
+		"contact": contact,
+	})
+}
+
+// OnPin dipanggil saat ada pin/unpin chat dari device lain (HP, WA Web).
+// Sync ke kolom `contacts.is_pinned` lokal supaya UI kita ikut update.
+func (h *MessageHandler) OnPin(ctx context.Context, evt *events.Pin) {
+	if evt == nil {
+		return
+	}
+	jidStr := evt.JID.ToNonAD().String()
+	pinned := evt.Action.GetPinned()
+	if err := h.contacts.UpdatePinned(ctx, jidStr, pinned); err != nil {
+		log.Printf("[whatsapp] update pinned (%s): %v", jidStr, err)
+		return
+	}
+	h.notifier.Notify("contact_state_changed", map[string]any{
+		"jid":       jidStr,
+		"is_pinned": pinned,
+	})
+}
+
+// OnMute dipanggil saat ada mute/unmute chat dari device lain.
+func (h *MessageHandler) OnMute(ctx context.Context, evt *events.Mute) {
+	if evt == nil {
+		return
+	}
+	jidStr := evt.JID.ToNonAD().String()
+	var until *time.Time
+	if evt.Action.GetMuted() {
+		// MuteEndTimestamp 0 = forever; treat sebagai timestamp jauh di masa depan
+		// supaya UI tahu kontak ini muted "selamanya".
+		ms := evt.Action.GetMuteEndTimestamp()
+		if ms == 0 {
+			t := time.Date(2099, 12, 31, 0, 0, 0, 0, time.UTC)
+			until = &t
+		} else {
+			t := time.UnixMilli(ms)
+			until = &t
+		}
+	}
+	if err := h.contacts.UpdateMuteUntil(ctx, jidStr, until); err != nil {
+		log.Printf("[whatsapp] update mute (%s): %v", jidStr, err)
+		return
+	}
+	h.notifier.Notify("contact_state_changed", map[string]any{
+		"jid":        jidStr,
+		"mute_until": until,
+	})
+}
+
+// OnArchive dipanggil saat ada archive/unarchive chat dari device lain.
+func (h *MessageHandler) OnArchive(ctx context.Context, evt *events.Archive) {
+	if evt == nil {
+		return
+	}
+	jidStr := evt.JID.ToNonAD().String()
+	archived := evt.Action.GetArchived()
+	if err := h.contacts.UpdateArchived(ctx, jidStr, archived); err != nil {
+		log.Printf("[whatsapp] update archived (%s): %v", jidStr, err)
+		return
+	}
+	h.notifier.Notify("contact_state_changed", map[string]any{
+		"jid":         jidStr,
+		"is_archived": archived,
+	})
+}
+
+// handleReaction memproses reaksi emoji untuk pesan.
+// ReactionMessage.Key berisi identitas pesan target (wa_message_id, fromMe,
+// chatJID). Kita resolve message_id lokal via FindIDByWAID lalu upsert ke
+// message_reactions.
+func (h *MessageHandler) handleReaction(ctx context.Context, evt *events.Message, rm *waE2E.ReactionMessage) {
+	if h.reactions == nil {
+		return
+	}
+	key := rm.GetKey()
+	if key == nil {
+		return
+	}
+	targetWAID := key.GetID()
+	if targetWAID == "" {
+		return
+	}
+	msgID, err := h.messages.FindIDByWAID(ctx, targetWAID)
+	if err != nil {
+		log.Printf("[whatsapp] reaction: lookup target %s: %v", targetWAID, err)
+		return
+	}
+	if msgID == uuid.Nil {
+		// Target message belum ada di DB kita (mis. pesan lama belum ke-sync).
+		return
+	}
+	// Pelaku reaksi.
+	reactor := evt.Info.Sender.ToNonAD().String()
+	isFromMe := evt.Info.IsFromMe
+	emoji := rm.GetText()
+	ts := evt.Info.Timestamp
+	rec := &domain.MessageReaction{
+		MessageID:  msgID,
+		ReactorJID: reactor,
+		IsFromMe:   isFromMe,
+		Emoji:      emoji,
+		ReactedAt:  ts,
+	}
+	saved, _, err := h.reactions.Set(ctx, rec)
+	if err != nil {
+		log.Printf("[whatsapp] reaction set: %v", err)
+		return
+	}
+	payload := map[string]any{
+		"message_id":  msgID.String(),
+		"reactor_jid": reactor,
+		"is_from_me":  isFromMe,
+		"emoji":       emoji,
+	}
+	if saved != nil {
+		payload["id"] = saved.ID.String()
+		payload["reacted_at"] = saved.ReactedAt
+	}
+	h.notifier.Notify("reaction_updated", payload)
+}
+
+// OnContact dipanggil saat entry address book (saved contact name) di-update
+// di device user, termasuk full sync awal. Kita update kolom `contacts.name`
+// supaya UI menampilkan nama yg disimpan user, bukan push_name/phone.
+func (h *MessageHandler) OnContact(ctx context.Context, evt *events.Contact) {
+	if evt == nil || evt.Action == nil {
+		return
+	}
+	jidStr := evt.JID.ToNonAD().String()
+	var name *string
+	// Prioritas: FullName > FirstName.
+	if full := evt.Action.GetFullName(); full != "" {
+		n := full
+		name = &n
+	} else if first := evt.Action.GetFirstName(); first != "" {
+		n := first
+		name = &n
+	} else {
+		// User hapus saved contact → set name ke NULL supaya fallback ke push_name.
+		name = nil
+	}
+	if err := h.contacts.UpdateName(ctx, jidStr, name); err != nil {
+		log.Printf("[whatsapp] update saved contact name (%s): %v", jidStr, err)
+		return
+	}
+	h.notifier.Notify("contact_updated_name", map[string]any{
+		"jid":  jidStr,
+		"name": name,
+	})
+}
+
+// OnStar dipanggil saat pesan di-star / unstar dari device lain.
+// Update kolom `starred` di messages berdasarkan wa_message_id.
+func (h *MessageHandler) OnStar(ctx context.Context, evt *events.Star) {
+	if evt == nil || evt.Action == nil {
+		return
+	}
+	starred := evt.Action.GetStarred()
+	if err := h.messages.SetStarredByWAID(ctx, evt.MessageID, starred); err != nil {
+		log.Printf("[whatsapp] update starred (%s): %v", evt.MessageID, err)
+		return
+	}
+	h.notifier.Notify("message_starred", map[string]any{
+		"wa_message_id": evt.MessageID,
+		"starred":       starred,
+	})
+}
+
+// OnMarkChatAsRead dipanggil saat device lain mark chat as read. Untuk MVP
+// kita hanya broadcast ke FE supaya unread badge bisa di-clear (server-side
+// mark per-agent tetap dilakukan saat agent kita buka chat).
+func (h *MessageHandler) OnMarkChatAsRead(_ context.Context, evt *events.MarkChatAsRead) {
+	if evt == nil {
+		return
+	}
+	jidStr := evt.JID.ToNonAD().String()
+	h.notifier.Notify("contact_state_changed", map[string]any{
+		"jid":  jidStr,
+		"read": evt.Action.GetRead(),
+	})
+}
+
+// OnPicture dipanggil saat avatar contact / group berubah. Trigger refresh
+// async (best-effort, tidak fatal).
+func (h *MessageHandler) OnPicture(_ context.Context, evt *events.Picture) {
+	if evt == nil {
+		return
+	}
+	jidStr := evt.JID.ToNonAD().String()
+	// Find contact by JID supaya kita dapat ID-nya untuk update avatar.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), avatarFetchTimeout)
+		defer cancel()
+		c, err := h.contacts.FindByJID(ctx, jidStr, uuid.Nil)
+		if err != nil {
+			// Kontak belum tersimpan — biarkan, akan ke-fetch saat pesan pertama.
+			return
+		}
+		h.fetchAvatarAsync(c.ID, c.JID)
+	}()
+}
+
 // mapReceiptType memetakan whatsmeow types.ReceiptType ke domain delivery status.
 // String kosong = tipe yang tidak kita simpan.
 func mapReceiptType(t types.ReceiptType) string {
@@ -444,6 +818,54 @@ func extractContextInfo(m *waE2E.Message) *waE2E.ContextInfo {
 		return m.GetStickerMessage().GetContextInfo()
 	}
 	return nil
+}
+
+// detectMentionsMe mengecek apakah pesan WA me-@-mention kita atau merupakan
+// reply ke salah satu pesan kita. Return false kalau ownJID kosong (belum pair).
+//
+// Logika:
+//   - MentionedJid list mengandung ownJID (non-AD form).
+//   - QuotedMessage participant == ownJID (reply ke pesan kita).
+//
+// Match dilakukan terhadap user-part JID (sebelum '@') agar toleran terhadap
+// variasi server suffix (`@s.whatsapp.net` vs LID `@lid`) dan agent-prefix.
+func detectMentionsMe(m *waE2E.Message, ownJID string) bool {
+	if ownJID == "" || m == nil {
+		return false
+	}
+	ci := extractContextInfo(m)
+	if ci == nil {
+		return false
+	}
+	ownUser := jidUserPart(ownJID)
+	if ownUser == "" {
+		return false
+	}
+
+	for _, mj := range ci.GetMentionedJID() {
+		if jidUserPart(mj) == ownUser {
+			return true
+		}
+	}
+
+	// Reply: jika participant pesan yang di-quote adalah kita, dan StanzaID
+	// non-empty (memang quote, bukan ContextInfo dummy). Pakai user-part match
+	// supaya toleran ke perbedaan server suffix.
+	if ci.GetStanzaID() != "" && jidUserPart(ci.GetParticipant()) == ownUser {
+		return true
+	}
+	return false
+}
+
+// jidUserPart mengembalikan bagian user dari JID string ("62812...@server" -> "62812...").
+// String tanpa '@' di-return apa adanya. Empty string -> empty.
+func jidUserPart(jid string) string {
+	for i := 0; i < len(jid); i++ {
+		if jid[i] == '@' {
+			return jid[:i]
+		}
+	}
+	return jid
 }
 
 // resolveQuotedID memeriksa ContextInfo dan jika ada referensi ke pesan lain
@@ -614,4 +1036,110 @@ func strPtr(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// handleStatus memproses event pesan yang diterima di chat status@broadcast
+// (WhatsApp Stories). Disimpan ke tabel `statuses`, bukan `messages` /
+// `contacts`, supaya UI feed status terpisah dari chat list.
+//
+// Idempotent via wa_message_id UNIQUE di statuses.
+func (h *MessageHandler) handleStatus(ctx context.Context, evt *events.Message) {
+	if h.statuses == nil {
+		return
+	}
+	waMsg := evt.Message
+	st := &domain.Status{
+		WAMessageID: strPtr(evt.Info.ID),
+		SenderJID:   evt.Info.Sender.ToNonAD().String(),
+		IsFromMe:    evt.Info.IsFromMe,
+		PostedAt:    evt.Info.Timestamp,
+		ExpiresAt:   evt.Info.Timestamp.Add(24 * time.Hour),
+		MessageType: "text",
+	}
+	if evt.Info.PushName != "" {
+		n := evt.Info.PushName
+		st.SenderName = &n
+	}
+	// Deteksi tipe + caption/text.
+	if t := waMsg.GetConversation(); t != "" {
+		content := t
+		st.Content = &content
+		st.MessageType = "text"
+	} else if ext := waMsg.GetExtendedTextMessage(); ext != nil {
+		if txt := ext.GetText(); txt != "" {
+			c := txt
+			st.Content = &c
+		}
+		if bg := ext.GetBackgroundArgb(); bg != 0 {
+			bgStr := fmtBGColor(bg)
+			st.BackgroundColor = &bgStr
+		}
+		st.MessageType = "text"
+	} else if img := waMsg.GetImageMessage(); img != nil {
+		st.MessageType = "image"
+		if cap := img.GetCaption(); cap != "" {
+			st.Content = &cap
+		}
+	} else if vid := waMsg.GetVideoMessage(); vid != nil {
+		st.MessageType = "video"
+		if cap := vid.GetCaption(); cap != "" {
+			st.Content = &cap
+		}
+	} else if aud := waMsg.GetAudioMessage(); aud != nil {
+		st.MessageType = "audio"
+	}
+
+	// Media download best-effort — jika gagal, status tetap tersimpan (text akan tetap ada).
+	switch st.MessageType {
+	case "image":
+		h.tryDownloadStatus(ctx, st, waMsg.GetImageMessage(), evt.Info.ID, "status_image")
+	case "video":
+		h.tryDownloadStatus(ctx, st, waMsg.GetVideoMessage(), evt.Info.ID, "status_video")
+	case "audio":
+		h.tryDownloadStatus(ctx, st, waMsg.GetAudioMessage(), evt.Info.ID, "status_audio")
+	}
+
+	saved, err := h.statuses.Insert(ctx, st)
+	if err != nil {
+		log.Printf("[whatsapp] insert status failed (id=%s): %v", evt.Info.ID, err)
+		return
+	}
+	if saved == nil {
+		// Duplicate — sudah pernah di-save.
+		return
+	}
+	h.notifier.Notify("status_received", map[string]any{
+		"status": saved,
+	})
+}
+
+// tryDownloadStatus mirror tryDownload untuk message, tapi update struct Status.
+func (h *MessageHandler) tryDownloadStatus(ctx context.Context, st *domain.Status, waMsg whatsmeow.DownloadableMessage, messageID, kind string) {
+	if h.media == nil || h.clientFn == nil || waMsg == nil {
+		return
+	}
+	client := h.clientFn()
+	if client == nil {
+		return
+	}
+	url, mime, err := h.media.Download(ctx, client, waMsg, messageID, kind)
+	if err != nil {
+		log.Printf("[whatsapp] download %s failed (id=%s): %v", kind, messageID, err)
+		return
+	}
+	st.MediaURL = &url
+	if mime != "" {
+		st.MediaMime = &mime
+	}
+}
+
+// fmtBGColor mengubah nilai ARGB uint32 ke hex "#AARRGGBB".
+func fmtBGColor(argb uint32) string {
+	const hex = "0123456789abcdef"
+	buf := [9]byte{'#'}
+	for i := 0; i < 8; i++ {
+		nibble := (argb >> uint((7-i)*4)) & 0xF
+		buf[i+1] = hex[nibble]
+	}
+	return string(buf[:])
 }

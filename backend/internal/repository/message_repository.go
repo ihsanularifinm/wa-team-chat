@@ -40,6 +40,13 @@ type MessageRepository interface {
 	// CountSince menghitung jumlah pesan dengan timestamp >= since.
 	// Untuk dashboard "pesan hari ini" pass start-of-today.
 	CountSince(ctx context.Context, since time.Time) (int, error)
+	// SetStarred update flag starred untuk satu pesan.
+	SetStarred(ctx context.Context, id uuid.UUID, starred bool) error
+	// SetStarredByWAID update flag starred berdasarkan wa_message_id (utk
+	// AppState event dari device lain).
+	SetStarredByWAID(ctx context.Context, waMsgID string, starred bool) error
+	// ListStarred mengembalikan pesan yang starred, terbaru dulu.
+	ListStarred(ctx context.Context, limit int) ([]*domain.Message, error)
 }
 
 type messageRepo struct {
@@ -80,12 +87,12 @@ func (r *messageRepo) Insert(ctx context.Context, m *domain.Message) (bool, erro
 			INSERT INTO messages (
 				id, contact_id, wa_message_id, sender_id, participant_jid, participant_pushname,
 				is_from_me, message_type, content, media_url, media_mime, quoted_id, read_by,
-				delivery_status, delivered_at, read_at, timestamp
+				delivery_status, delivered_at, read_at, timestamp, mentions_me
 			)
 			VALUES (
 				COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6,
 				$7, $8, $9, $10, $11, $12, $13,
-				$14, $15, $16, $17
+				$14, $15, $16, $17, $18
 			)
 			ON CONFLICT (wa_message_id) WHERE wa_message_id IS NOT NULL DO NOTHING
 			RETURNING id, created_at
@@ -115,6 +122,7 @@ func (r *messageRepo) Insert(ctx context.Context, m *domain.Message) (bool, erro
 		m.DeliveredAt,
 		m.ReadAt,
 		m.Timestamp,
+		m.MentionsMe,
 	).Scan(&m.ID, &m.CreatedAt, &inserted)
 	if err != nil {
 		return false, fmt.Errorf("insert message: %w", err)
@@ -150,7 +158,7 @@ func (r *messageRepo) UpdateDeliveryStatus(ctx context.Context, waMsgID, status 
 			m.id, m.contact_id, m.wa_message_id, m.sender_id, m.participant_jid, m.participant_pushname,
 			m.is_from_me, m.message_type, m.content, m.media_url, m.media_mime,
 			m.quoted_id, m.read_by, m.delivery_status, m.delivered_at, m.read_at,
-			m.timestamp, m.created_at`
+			m.timestamp, m.created_at, m.mentions_me, m.starred`
 
 	row := r.pool.QueryRow(ctx, q, waMsgID, status, ts)
 	var m domain.Message
@@ -158,7 +166,7 @@ func (r *messageRepo) UpdateDeliveryStatus(ctx context.Context, waMsgID, status 
 		&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID, &m.ParticipantPushName,
 		&m.IsFromMe, &m.MessageType, &m.Content, &m.MediaURL, &m.MediaMime,
 		&m.QuotedID, &m.ReadBy, &m.DeliveryStatus, &m.DeliveredAt, &m.ReadAt,
-		&m.Timestamp, &m.CreatedAt,
+		&m.Timestamp, &m.CreatedAt, &m.MentionsMe, &m.Starred,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrMessageNotFound
@@ -194,14 +202,14 @@ func (r *messageRepo) FindByID(ctx context.Context, id uuid.UUID) (*domain.Messa
 		SELECT
 			id, contact_id, wa_message_id, sender_id, participant_jid, participant_pushname,
 			is_from_me, message_type, content, media_url, media_mime, quoted_id, read_by,
-			delivery_status, delivered_at, read_at, timestamp, created_at
+			delivery_status, delivered_at, read_at, timestamp, created_at, mentions_me, starred
 		FROM messages WHERE id = $1`
 	var m domain.Message
 	err := r.pool.QueryRow(ctx, q, id).Scan(
 		&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID, &m.ParticipantPushName,
 		&m.IsFromMe, &m.MessageType, &m.Content, &m.MediaURL, &m.MediaMime,
 		&m.QuotedID, &m.ReadBy, &m.DeliveryStatus, &m.DeliveredAt, &m.ReadAt,
-		&m.Timestamp, &m.CreatedAt,
+		&m.Timestamp, &m.CreatedAt, &m.MentionsMe, &m.Starred,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -268,7 +276,7 @@ func (r *messageRepo) ListByContact(ctx context.Context, contactID uuid.UUID, li
 			m.id, m.contact_id, m.wa_message_id, m.sender_id, m.participant_jid, m.participant_pushname,
 			m.is_from_me, m.message_type, m.content, m.media_url, m.media_mime,
 			m.quoted_id, m.read_by, m.delivery_status, m.delivered_at, m.read_at,
-			m.timestamp, m.created_at,
+			m.timestamp, m.created_at, m.mentions_me, m.starred,
 			u.full_name, u.username,
 			q.content, q.message_type, q.is_from_me
 		FROM messages m
@@ -291,7 +299,7 @@ func (r *messageRepo) ListByContact(ctx context.Context, contactID uuid.UUID, li
 			&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID, &m.ParticipantPushName,
 			&m.IsFromMe, &m.MessageType, &m.Content, &m.MediaURL, &m.MediaMime,
 			&m.QuotedID, &m.ReadBy, &m.DeliveryStatus, &m.DeliveredAt, &m.ReadAt,
-			&m.Timestamp, &m.CreatedAt,
+			&m.Timestamp, &m.CreatedAt, &m.MentionsMe, &m.Starred,
 			&m.SenderName, &m.SenderUsername,
 			&m.QuotedContent, &m.QuotedMessageType, &m.QuotedIsFromMe,
 		); err != nil {
@@ -333,6 +341,74 @@ func (r *messageRepo) MarkRead(ctx context.Context, messageID, agentID uuid.UUID
 		// Sudah read — no-op
 	}
 	return nil
+}
+
+// SetStarred toggle starred flag untuk pesan.
+func (r *messageRepo) SetStarred(ctx context.Context, id uuid.UUID, starred bool) error {
+	const q = `UPDATE messages SET starred = $2 WHERE id = $1`
+	ct, err := r.pool.Exec(ctx, q, id, starred)
+	if err != nil {
+		return fmt.Errorf("set starred: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrMessageNotFound
+	}
+	return nil
+}
+
+// SetStarredByWAID sama tapi berdasarkan wa_message_id (utk AppState event).
+func (r *messageRepo) SetStarredByWAID(ctx context.Context, waMsgID string, starred bool) error {
+	const q = `UPDATE messages SET starred = $2 WHERE wa_message_id = $1`
+	_, err := r.pool.Exec(ctx, q, waMsgID, starred)
+	if err != nil {
+		return fmt.Errorf("set starred by wa id: %w", err)
+	}
+	return nil
+}
+
+// ListStarred mengembalikan pesan yang starred, terbaru dulu.
+func (r *messageRepo) ListStarred(ctx context.Context, limit int) ([]*domain.Message, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	const q = `
+		SELECT
+			m.id, m.contact_id, m.wa_message_id, m.sender_id, m.participant_jid, m.participant_pushname,
+			m.is_from_me, m.message_type, m.content, m.media_url, m.media_mime,
+			m.quoted_id, m.read_by, m.delivery_status, m.delivered_at, m.read_at,
+			m.timestamp, m.created_at, m.mentions_me, m.starred,
+			u.full_name, u.username,
+			q.content, q.message_type, q.is_from_me
+		FROM messages m
+		LEFT JOIN users u ON u.id = m.sender_id
+		LEFT JOIN messages q ON q.id = m.quoted_id
+		WHERE m.starred = TRUE
+		ORDER BY m.timestamp DESC
+		LIMIT $1`
+	rows, err := r.pool.Query(ctx, q, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list starred: %w", err)
+	}
+	defer rows.Close()
+	out := []*domain.Message{}
+	for rows.Next() {
+		var m domain.Message
+		if err := rows.Scan(
+			&m.ID, &m.ContactID, &m.WAMessageID, &m.SenderID, &m.ParticipantJID, &m.ParticipantPushName,
+			&m.IsFromMe, &m.MessageType, &m.Content, &m.MediaURL, &m.MediaMime,
+			&m.QuotedID, &m.ReadBy, &m.DeliveryStatus, &m.DeliveredAt, &m.ReadAt,
+			&m.Timestamp, &m.CreatedAt, &m.MentionsMe, &m.Starred,
+			&m.SenderName, &m.SenderUsername,
+			&m.QuotedContent, &m.QuotedMessageType, &m.QuotedIsFromMe,
+		); err != nil {
+			return nil, err
+		}
+		if m.ReadBy == nil {
+			m.ReadBy = []string{}
+		}
+		out = append(out, &m)
+	}
+	return out, rows.Err()
 }
 
 // nullableUUIDPtr untuk pointer UUID (nil-safe).

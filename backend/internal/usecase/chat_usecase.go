@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,12 +19,18 @@ import (
 // - read: list contacts + messages
 // - write: send text reply (kirim via whatsmeow + simpan ke DB + broadcast WS)
 type ChatUseCase struct {
-	contacts repository.ContactRepository
-	messages repository.MessageRepository
-	tags     repository.TagRepository
-	wa       *whatsapp.Manager
-	media    *whatsapp.MediaDownloader // untuk save file outgoing ke disk lokal
-	notifier whatsapp.Notifier
+	contacts  repository.ContactRepository
+	messages  repository.MessageRepository
+	tags      repository.TagRepository
+	reactions repository.ReactionRepository // optional (nil = reaction API disabled)
+	wa        *whatsapp.Manager
+	media     *whatsapp.MediaDownloader // untuk save file outgoing ke disk lokal
+	notifier  whatsapp.Notifier
+}
+
+// SetReactionRepo menyuntikkan reaction repository. Dipanggil saat wiring.
+func (u *ChatUseCase) SetReactionRepo(r repository.ReactionRepository) {
+	u.reactions = r
 }
 
 // NewChatUseCase membuat instance baru.
@@ -181,8 +188,34 @@ func (u *ChatUseCase) AssignContact(
 }
 
 // ListMessages mengembalikan paginated messages dari satu contact (terbaru dulu).
+// Kalau reaction repo tersedia, hydrate reactions per message.
 func (u *ChatUseCase) ListMessages(ctx context.Context, contactID uuid.UUID, limit, offset int) ([]*domain.Message, error) {
-	return u.messages.ListByContact(ctx, contactID, limit, offset)
+	list, err := u.messages.ListByContact(ctx, contactID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	if u.reactions != nil && len(list) > 0 {
+		ids := make([]uuid.UUID, 0, len(list))
+		for _, m := range list {
+			ids = append(ids, m.ID)
+		}
+		rx, rerr := u.reactions.ListByMessages(ctx, ids)
+		if rerr != nil {
+			// Non-fatal: log di caller (HTTP layer). Sisakan reaksi kosong.
+			return list, nil
+		}
+		for _, m := range list {
+			if rs, ok := rx[m.ID]; ok {
+				m.Reactions = rs
+			}
+		}
+	}
+	return list, nil
+}
+
+// ListStarred mengembalikan semua starred messages (untuk dialog "Starred").
+func (u *ChatUseCase) ListStarred(ctx context.Context, limit int) ([]*domain.Message, error) {
+	return u.messages.ListStarred(ctx, limit)
 }
 
 // MarkAsRead menandai bahwa agen tertentu sudah membaca pesan ini.
@@ -428,4 +461,203 @@ func ptrString(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// =====================================================================
+// AppState actions: pin / mute / archive
+//
+// Setiap operasi: (1) panggil whatsmeow SendAppState supaya sync ke device
+// lain, (2) update kolom lokal setelah berhasil, (3) broadcast WS. Kalau WA
+// belum connected, return error supaya FE bisa tampilkan notifikasi.
+// =====================================================================
+
+// SetPin pin/unpin kontak dan sync ke semua device WA (HP + WA Web official).
+func (u *ChatUseCase) SetPin(ctx context.Context, contactID uuid.UUID, pinned bool) (*domain.Contact, error) {
+	if u.wa == nil {
+		return nil, errors.New("whatsapp manager belum di-inject")
+	}
+	c, err := u.contacts.FindByID(ctx, contactID, uuid.Nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := u.wa.SendPin(ctx, c.JID, pinned); err != nil {
+		return nil, fmt.Errorf("send pin: %w", err)
+	}
+	if err := u.contacts.UpdatePinned(ctx, c.JID, pinned); err != nil {
+		return nil, err
+	}
+	c.IsPinned = pinned
+	u.notifier.Notify("contact_state_changed", map[string]any{
+		"id":        c.ID.String(),
+		"jid":       c.JID,
+		"is_pinned": pinned,
+	})
+	return c, nil
+}
+
+// SetMute mute contact sampai `until` (nil = unmute). Propagate via AppState.
+func (u *ChatUseCase) SetMute(ctx context.Context, contactID uuid.UUID, until *time.Time) (*domain.Contact, error) {
+	if u.wa == nil {
+		return nil, errors.New("whatsapp manager belum di-inject")
+	}
+	c, err := u.contacts.FindByID(ctx, contactID, uuid.Nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := u.wa.SendMute(ctx, c.JID, until); err != nil {
+		return nil, fmt.Errorf("send mute: %w", err)
+	}
+	if err := u.contacts.UpdateMuteUntil(ctx, c.JID, until); err != nil {
+		return nil, err
+	}
+	c.MuteUntil = until
+	u.notifier.Notify("contact_state_changed", map[string]any{
+		"id":         c.ID.String(),
+		"jid":        c.JID,
+		"mute_until": until,
+	})
+	return c, nil
+}
+
+// SetReaction menambah / mengganti / menghapus reaksi emoji dari agent ke
+// sebuah pesan, lalu kirim ke WA dan sync lokal.
+// emoji kosong ("") = hapus reaksi.
+func (u *ChatUseCase) SetReaction(ctx context.Context, messageID uuid.UUID, emoji string) (*domain.MessageReaction, error) {
+	if u.reactions == nil {
+		return nil, errors.New("reaction repository belum di-inject")
+	}
+	m, err := u.messages.FindByID(ctx, messageID)
+	if err != nil {
+		return nil, err
+	}
+	if m.WAMessageID == nil || *m.WAMessageID == "" {
+		return nil, errors.New("pesan belum ter-sync ke WA (wa_message_id kosong)")
+	}
+	contact, err := u.contacts.FindByID(ctx, m.ContactID, uuid.Nil)
+	if err != nil {
+		return nil, err
+	}
+	// Tentukan sender JID (pengirim asli pesan target).
+	senderJID := contact.JID
+	if contact.IsGroup && m.ParticipantJID != nil && *m.ParticipantJID != "" {
+		senderJID = *m.ParticipantJID
+	}
+	if m.IsFromMe {
+		if own := u.wa.OwnJID(); own != "" {
+			senderJID = own
+		}
+	}
+	// Pelaku reaksi = akun kita (own JID).
+	reactor := ""
+	if u.wa != nil {
+		reactor = u.wa.OwnJID()
+	}
+	if reactor == "" {
+		return nil, errors.New("WhatsApp belum connected (own JID kosong)")
+	}
+	// Kirim ke WA.
+	if err := u.wa.SendReaction(ctx, contact.JID, senderJID, *m.WAMessageID, emoji, m.IsFromMe); err != nil {
+		return nil, fmt.Errorf("send reaction: %w", err)
+	}
+	// Upsert lokal.
+	rec := &domain.MessageReaction{
+		MessageID:  messageID,
+		ReactorJID: reactor,
+		IsFromMe:   true,
+		Emoji:      emoji,
+		ReactedAt:  time.Now(),
+	}
+	saved, _, err := u.reactions.Set(ctx, rec)
+	if err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
+		"message_id":  messageID.String(),
+		"reactor_jid": reactor,
+		"is_from_me":  true,
+		"emoji":       emoji,
+	}
+	if saved != nil {
+		payload["id"] = saved.ID.String()
+		payload["reacted_at"] = saved.ReactedAt
+	}
+	u.notifier.Notify("reaction_updated", payload)
+	return saved, nil
+}
+
+// SetStarred star/unstar sebuah pesan dan sync ke device lain via AppState.
+// Pesan harus punya wa_message_id (kalau NULL, misal echo internal yang
+// belum di-ack, kita skip AppState sync tapi tetap update DB).
+func (u *ChatUseCase) SetStarred(ctx context.Context, messageID uuid.UUID, starred bool) (*domain.Message, error) {
+	m, err := u.messages.FindByID(ctx, messageID)
+	if err != nil {
+		return nil, err
+	}
+	if err := u.messages.SetStarred(ctx, messageID, starred); err != nil {
+		return nil, err
+	}
+	m.Starred = starred
+	// Sync ke WA kalau possible.
+	if u.wa != nil && m.WAMessageID != nil && *m.WAMessageID != "" {
+		contact, cerr := u.contacts.FindByID(ctx, m.ContactID, uuid.Nil)
+		if cerr == nil {
+			senderJID := contact.JID
+			if contact.IsGroup && m.ParticipantJID != nil && *m.ParticipantJID != "" {
+				senderJID = *m.ParticipantJID
+			}
+			if m.IsFromMe {
+				if own := u.wa.OwnJID(); own != "" {
+					senderJID = own
+				}
+			}
+			if err := u.wa.SendStar(ctx, contact.JID, senderJID, *m.WAMessageID, m.IsFromMe, starred); err != nil {
+				log.Printf("[chat] send star AppState failed: %v", err)
+			}
+		}
+	}
+	u.notifier.Notify("message_starred", map[string]any{
+		"message_id": m.ID.String(),
+		"starred":    starred,
+	})
+	return m, nil
+}
+
+// SetArchive archive/unarchive contact. Mengambil pesan terakhir dari DB
+// sebagai reference (jika ada) supaya AppState patch valid.
+func (u *ChatUseCase) SetArchive(ctx context.Context, contactID uuid.UUID, archived bool) (*domain.Contact, error) {
+	if u.wa == nil {
+		return nil, errors.New("whatsapp manager belum di-inject")
+	}
+	c, err := u.contacts.FindByID(ctx, contactID, uuid.Nil)
+	if err != nil {
+		return nil, err
+	}
+	// Ambil 1 pesan terbaru untuk reference (boleh kosong).
+	var (
+		lastTs  time.Time
+		lastID  string
+		lastMe  bool
+	)
+	msgs, err := u.messages.ListByContact(ctx, c.ID, 1, 0)
+	if err == nil && len(msgs) > 0 {
+		m := msgs[0]
+		lastTs = m.Timestamp
+		if m.WAMessageID != nil {
+			lastID = *m.WAMessageID
+		}
+		lastMe = m.IsFromMe
+	}
+	if err := u.wa.SendArchive(ctx, c.JID, archived, lastTs, lastID, lastMe); err != nil {
+		return nil, fmt.Errorf("send archive: %w", err)
+	}
+	if err := u.contacts.UpdateArchived(ctx, c.JID, archived); err != nil {
+		return nil, err
+	}
+	c.IsArchived = archived
+	u.notifier.Notify("contact_state_changed", map[string]any{
+		"id":          c.ID.String(),
+		"jid":         c.JID,
+		"is_archived": archived,
+	})
+	return c, nil
 }

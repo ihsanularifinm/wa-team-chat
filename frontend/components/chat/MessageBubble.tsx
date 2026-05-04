@@ -1,12 +1,35 @@
 'use client';
 
 import * as React from 'react';
-import { Check, CheckCheck, Clock, AlertCircle, FileText, Download } from 'lucide-react';
+import { Check, CheckCheck, Clock, AlertCircle, FileText, Download, Smile, Star } from 'lucide-react';
 
+import { messages as messagesApi } from '@/lib/api';
 import { cn, withMediaAuth } from '@/lib/utils';
 import { formatChatTime } from '@/lib/time';
 import { useAuthStore } from '@/stores/auth';
-import type { Message } from '@/types/api';
+import type { Message, MessageReaction } from '@/types/api';
+
+// Quick-react emoji bar (WA Web default set).
+const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+
+// aggregateReactions: group reaksi per emoji untuk ditampilkan sebagai pill
+// "emoji x2". Urut berdasarkan pertama kali emoji muncul.
+function aggregateReactions(list: MessageReaction[] | null | undefined): Array<{ emoji: string; count: number; byMe: boolean }> {
+	if (!list || list.length === 0) return [];
+	const order: string[] = [];
+	const map = new Map<string, { count: number; byMe: boolean }>();
+	for (const r of list) {
+		if (!r.emoji) continue;
+		if (!map.has(r.emoji)) {
+			order.push(r.emoji);
+			map.set(r.emoji, { count: 0, byMe: false });
+		}
+		const cur = map.get(r.emoji)!;
+		cur.count++;
+		if (r.is_from_me) cur.byMe = true;
+	}
+	return order.map((e) => ({ emoji: e, ...map.get(e)! }));
+}
 
 export interface MessageBubbleProps {
 	message: Message;
@@ -91,6 +114,24 @@ export function MessageBubble({ message, showSender, senderName }: MessageBubble
 	const text = hasMedia ? (message.message_type === 'document' ? (message.content && message.content.length > 50 ? message.content : null) : message.content) : message.content;
 
 	const token = useAuthStore((s) => s.token);
+	const [showReactBar, setShowReactBar] = React.useState(false);
+	const [reacting, setReacting] = React.useState(false);
+	const reactionAgg = React.useMemo(() => aggregateReactions(message.reactions), [message.reactions]);
+
+	async function handleReact(emoji: string) {
+		if (reacting) return;
+		setReacting(true);
+		try {
+			// Toggle: kalau user sudah pilih emoji yang sama, kirim "" untuk hapus.
+			const mineSameEmoji = reactionAgg.find((r) => r.byMe)?.emoji === emoji;
+			await messagesApi.react(message.id, mineSameEmoji ? '' : emoji);
+			setShowReactBar(false);
+		} catch (err) {
+			alert('Gagal kirim reaksi: ' + (err as Error).message);
+		} finally {
+			setReacting(false);
+		}
+	}
 
 	// Label pengirim:
 	// - Outgoing (agent kita)  : dipindah ke FOOTER, rata kiri barisan jam+check
@@ -104,8 +145,21 @@ export function MessageBubble({ message, showSender, senderName }: MessageBubble
 	const incomingHeader = !isOut && showSender ? senderName || null : null;
 
 	return (
-		<div className={cn('flex animate-fade-in', isOut ? 'justify-end' : 'justify-start')}>
+		<div className={cn('group flex animate-fade-in', isOut ? 'justify-end' : 'justify-start')} onMouseLeave={() => setShowReactBar(false)}>
 			<div className={cn('relative max-w-[70%] rounded-lg px-3 py-2 shadow-sm', isOut ? 'bg-wa-bubble-out' : 'bg-wa-bubble-in')}>
+				{/* Hover trigger: tombol smiley untuk buka quick react bar. */}
+				<button type="button" onClick={() => setShowReactBar((v) => !v)} className={cn('absolute top-1/2 z-10 hidden -translate-y-1/2 rounded-full border border-wa-divider bg-white p-1 shadow hover:bg-wa-panel group-hover:flex', isOut ? '-left-9' : '-right-9')} title="Reaksi">
+					<Smile className="h-4 w-4 text-wa-subtext" />
+				</button>
+				{showReactBar && (
+					<div className={cn('absolute z-20 flex items-center gap-1 rounded-full border border-wa-divider bg-white px-2 py-1 shadow-lg', isOut ? '-left-2 -top-9 -translate-x-full' : '-right-2 -top-9 translate-x-full')}>
+						{QUICK_EMOJIS.map((e) => (
+							<button key={e} type="button" onClick={() => handleReact(e)} disabled={reacting} className="rounded-full p-1 text-lg transition hover:scale-125">
+								{e}
+							</button>
+						))}
+					</div>
+				)}
 				{incomingHeader && <div className="mb-0.5 max-w-full truncate text-xs font-medium text-wa-accent">{incomingHeader}</div>}
 
 				<QuotedPreview message={message} />
@@ -122,10 +176,23 @@ export function MessageBubble({ message, showSender, senderName }: MessageBubble
 				    semua rata kanan, gaya WhatsApp Web. Nama di paling kiri karena
 				    flex natural order. Font sama (text-[10px] text-wa-subtext). */}
 				<div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-wa-subtext">
+					{message.starred && <Star className="h-3 w-3 fill-yellow-500 text-yellow-500" />}
 					{outgoingSender && <span className="max-w-[120px] truncate">~ {outgoingSender}</span>}
 					<span>{formatChatTime(message.timestamp)}</span>
 					{isOut && <DeliveryIcon status={message.delivery_status} />}
 				</div>
+
+				{/* Reaction pills — ditempel ke bawah bubble (floating -mb-3). */}
+				{reactionAgg.length > 0 && (
+					<div className={cn('absolute -bottom-3 flex items-center gap-0.5 rounded-full border border-wa-divider bg-white px-1.5 py-0.5 text-xs shadow', isOut ? 'right-2' : 'left-2')}>
+						{reactionAgg.map((r) => (
+							<button key={r.emoji} type="button" onClick={() => handleReact(r.emoji)} className={cn('flex items-center gap-0.5 rounded-full px-1 transition', r.byMe ? 'bg-wa-accent/10' : 'hover:bg-wa-divider')} title={r.byMe ? 'Klik untuk hapus reaksimu' : 'Reaksi'}>
+								<span>{r.emoji}</span>
+								{r.count > 1 && <span className="text-[10px] text-wa-subtext">{r.count}</span>}
+							</button>
+						))}
+					</div>
+				)}
 			</div>
 		</div>
 	);

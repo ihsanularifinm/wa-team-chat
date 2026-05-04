@@ -52,6 +52,9 @@ func main() {
 	contactRepo := repository.NewContactRepository(pool)
 	messageRepo := repository.NewMessageRepository(pool)
 	tagRepo := repository.NewTagRepository(pool)
+	statusRepo := repository.NewStatusRepository(pool)
+	templateRepo := repository.NewTemplateRepository(pool)
+	reactionRepo := repository.NewReactionRepository(pool)
 
 	// 4. Auth (JWT) usecase + seed admin
 	jwtMgr := jwt.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
@@ -91,6 +94,9 @@ func main() {
 	waHandler := whatsapp.NewMessageHandler(contactRepo, messageRepo, media, clientFn)
 	waManager = whatsapp.NewManager(waContainer, waHandler, waLogger)
 	waHandler.SetAvatarFn(waManager.GetAvatarURL)
+	waHandler.SetOwnJIDFn(waManager.OwnJID)
+	waHandler.SetStatusRepo(statusRepo)
+	waHandler.SetReactionRepo(reactionRepo)
 
 	// 6. WebSocket hub + inject sebagai Notifier ke whatsapp components.
 	hub := ws.NewHub()
@@ -99,9 +105,13 @@ func main() {
 
 	// 7. Use cases (chat butuh wa manager + hub untuk send + broadcast)
 	chatUC := usecase.NewChatUseCase(contactRepo, messageRepo, tagRepo, waManager, media, hub)
+	chatUC.SetReactionRepo(reactionRepo)
 	whatsappUC := usecase.NewWhatsAppUseCase(waManager)
 	tagUC := usecase.NewTagUseCase(tagRepo, hub)
 	userUC := usecase.NewUserUseCase(userRepo)
+	groupUC := usecase.NewGroupUseCase(contactRepo, waManager, hub)
+	statusUC := usecase.NewStatusUseCase(statusRepo, waManager, hub)
+	templateUC := usecase.NewTemplateUseCase(templateRepo)
 
 	// 8. HTTP handlers
 	mediaHandler, err := httpDelivery.NewMediaHandler(cfg.UploadsDir)
@@ -118,6 +128,9 @@ func main() {
 		WSHandler:       httpDelivery.NewWSHandler(hub, jwtMgr, cfg.CORSOrigins),
 		UserHandler:     httpDelivery.NewUserHandler(userUC),
 		AdminHandler:    httpDelivery.NewAdminHandler(userRepo, contactRepo, messageRepo, waManager),
+		GroupHandler:    httpDelivery.NewGroupHandler(groupUC),
+		StatusHandler:   httpDelivery.NewStatusHandler(statusUC),
+		TemplateHandler: httpDelivery.NewTemplateHandler(templateUC),
 		JWTManager:      jwtMgr,
 		CORSOrigins:     cfg.CORSOrigins,
 	})

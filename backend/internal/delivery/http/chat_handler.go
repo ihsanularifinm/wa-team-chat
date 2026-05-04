@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -494,6 +495,195 @@ func (h *ChatHandler) MarkRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, map[string]string{"message": "marked as read"})
+}
+
+// Pin: POST /api/contacts/{id}/pin
+// Body: {"pinned": true|false}
+// Sync ke semua device via AppState.
+func (h *ChatHandler) Pin(w http.ResponseWriter, r *http.Request) {
+	if _, ok := ClaimsFromContext(r.Context()); !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+	cid, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+	var body struct {
+		Pinned bool `json:"pinned"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	c, err := h.uc.SetPin(r.Context(), cid, body.Pinned)
+	if err != nil {
+		if errors.Is(err, repository.ErrContactNotFound) {
+			writeError(w, http.StatusNotFound, "contact not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, c)
+}
+
+// Mute: POST /api/contacts/{id}/mute
+// Body: {"mute_until": "<RFC3339 timestamp>" | null, "forever": bool}
+// forever=true override mute_until ke 2099. null/empty = unmute.
+func (h *ChatHandler) Mute(w http.ResponseWriter, r *http.Request) {
+	if _, ok := ClaimsFromContext(r.Context()); !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+	cid, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+	var body struct {
+		MuteUntil *string `json:"mute_until"`
+		Forever   bool    `json:"forever"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	var until *time.Time
+	if body.Forever {
+		t := time.Date(2099, 12, 31, 0, 0, 0, 0, time.UTC)
+		until = &t
+	} else if body.MuteUntil != nil && *body.MuteUntil != "" {
+		t, err := time.Parse(time.RFC3339, *body.MuteUntil)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "mute_until bukan RFC3339 valid")
+			return
+		}
+		until = &t
+	}
+	c, err := h.uc.SetMute(r.Context(), cid, until)
+	if err != nil {
+		if errors.Is(err, repository.ErrContactNotFound) {
+			writeError(w, http.StatusNotFound, "contact not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, c)
+}
+
+// Archive: POST /api/contacts/{id}/archive
+// Body: {"archived": true|false}
+func (h *ChatHandler) Archive(w http.ResponseWriter, r *http.Request) {
+	if _, ok := ClaimsFromContext(r.Context()); !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+	cid, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+	var body struct {
+		Archived bool `json:"archived"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	c, err := h.uc.SetArchive(r.Context(), cid, body.Archived)
+	if err != nil {
+		if errors.Is(err, repository.ErrContactNotFound) {
+			writeError(w, http.StatusNotFound, "contact not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, c)
+}
+
+// React: POST /api/messages/{id}/react
+// Body: {"emoji": "❤"}  (emoji kosong = hapus reaksi)
+func (h *ChatHandler) React(w http.ResponseWriter, r *http.Request) {
+	if _, ok := ClaimsFromContext(r.Context()); !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+	mid, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid message id")
+		return
+	}
+	var body struct {
+		Emoji string `json:"emoji"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	saved, err := h.uc.SetReaction(r.Context(), mid, body.Emoji)
+	if err != nil {
+		if errors.Is(err, repository.ErrMessageNotFound) {
+			writeError(w, http.StatusNotFound, "message not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if saved == nil {
+		writeOK(w, map[string]any{"deleted": true, "message_id": mid.String()})
+		return
+	}
+	writeOK(w, saved)
+}
+
+// Star: POST /api/messages/{id}/star
+// Body: {"starred": true|false}
+func (h *ChatHandler) Star(w http.ResponseWriter, r *http.Request) {
+	if _, ok := ClaimsFromContext(r.Context()); !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+	mid, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid message id")
+		return
+	}
+	var body struct {
+		Starred bool `json:"starred"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	m, err := h.uc.SetStarred(r.Context(), mid, body.Starred)
+	if err != nil {
+		if errors.Is(err, repository.ErrMessageNotFound) {
+			writeError(w, http.StatusNotFound, "message not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, m)
+}
+
+// StarredList: GET /api/messages/starred?limit=100
+func (h *ChatHandler) StarredList(w http.ResponseWriter, r *http.Request) {
+	if _, ok := ClaimsFromContext(r.Context()); !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := h.uc.ListStarred(r.Context(), limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"items": items})
 }
 
 // paginationFromQuery membaca limit & offset dari query string. Default limit=50.

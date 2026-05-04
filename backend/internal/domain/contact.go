@@ -25,8 +25,20 @@ type Contact struct {
 	LastSeenAt       *time.Time `json:"last_seen_at,omitempty"`
 	AssignedAgentID  *uuid.UUID `json:"assigned_agent_id,omitempty"`
 	AssignedAt       *time.Time `json:"assigned_at,omitempty"`
-	UnreadCountForMe int        `json:"unread_count_for_me"`
-	Tags             []Tag      `json:"tags"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	UnreadCountForMe        int        `json:"unread_count_for_me"`
+	MentionUnreadCountForMe int        `json:"mention_unread_count_for_me"`
+	IsPinned                bool       `json:"is_pinned"`
+	IsArchived              bool       `json:"is_archived"`
+	MuteUntil               *time.Time `json:"mute_until,omitempty"`
+	Tags                    []Tag      `json:"tags"`
+	CreatedAt               time.Time  `json:"created_at"`
+	UpdatedAt               time.Time  `json:"updated_at"`
+
+	// Denormalized last-message preview untuk sidebar (dihitung lewat
+	// LATERAL subquery di List / FindBy*). Nil artinya belum ada pesan.
+	LastMessagePreview    *string    `json:"last_message_preview,omitempty"`
+	LastMessageType       *string    `json:"last_message_type,omitempty"`
+	LastMessageFromMe     *bool      `json:"last_message_from_me,omitempty"`
+	LastMessageAt         *time.Time `json:"last_message_at,omitempty"`
+	LastMessageSenderName *string    `json:"last_message_sender_name,omitempty"`
 }

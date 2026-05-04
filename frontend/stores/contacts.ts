@@ -38,6 +38,8 @@ interface ContactsState {
 
 	upsert: (c: Contact) => void;
 	patch: (id: string, partial: Partial<Contact>) => void;
+	patchByJID: (jid: string, partial: Partial<Contact>) => void;
+	findIdByJID: (jid: string) => string | null;
 	attachTag: (contactId: string, tag: Tag) => void;
 	detachTag: (contactId: string, tagId: string) => void;
 	bumpUnread: (contactId: string) => void;
@@ -113,6 +115,18 @@ export const useContactsStore = create<ContactsState>((set, get) => ({
 		const { byId } = get();
 		if (!byId[id]) return;
 		set({ byId: { ...byId, [id]: { ...byId[id], ...partial } } });
+	},
+
+	patchByJID: (jid, partial) => {
+		const { byId } = get();
+		const id = Object.keys(byId).find((k) => byId[k].jid === jid);
+		if (!id) return;
+		set({ byId: { ...byId, [id]: { ...byId[id], ...partial } } });
+	},
+
+	findIdByJID: (jid) => {
+		const { byId } = get();
+		return Object.keys(byId).find((k) => byId[k].jid === jid) ?? null;
 	},
 
 	attachTag: (contactId, tag) => {

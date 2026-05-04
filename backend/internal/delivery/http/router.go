@@ -21,6 +21,9 @@ type RouterDeps struct {
 	WSHandler       *WSHandler
 	UserHandler     *UserHandler
 	AdminHandler    *AdminHandler
+	GroupHandler    *GroupHandler
+	StatusHandler   *StatusHandler
+	TemplateHandler *TemplateHandler
 	JWTManager      *jwt.Manager
 	CORSOrigins     []string
 }
@@ -96,7 +99,44 @@ func NewRouter(deps RouterDeps) http.Handler {
 			p.Post("/contacts/{id}/assign", deps.ChatHandler.AssignContact)
 			p.Post("/contacts/{id}/tags", deps.ChatHandler.AttachTag)
 			p.Delete("/contacts/{id}/tags/{tag_id}", deps.ChatHandler.DetachTag)
+			p.Post("/contacts/{id}/pin", deps.ChatHandler.Pin)
+			p.Post("/contacts/{id}/mute", deps.ChatHandler.Mute)
+			p.Post("/contacts/{id}/archive", deps.ChatHandler.Archive)
 			p.Post("/messages/{id}/read", deps.ChatHandler.MarkRead)
+			p.Post("/messages/{id}/star", deps.ChatHandler.Star)
+			p.Post("/messages/{id}/react", deps.ChatHandler.React)
+			p.Get("/messages/starred", deps.ChatHandler.StarredList)
+
+			// ----- Group management -----
+			if deps.GroupHandler != nil {
+				p.Post("/groups", deps.GroupHandler.Create)
+				p.Post("/groups/join", deps.GroupHandler.JoinViaLink)
+				p.Get("/groups/{id}/info", deps.GroupHandler.FetchInfo)
+				p.Patch("/groups/{id}/name", deps.GroupHandler.EditName)
+				p.Patch("/groups/{id}/topic", deps.GroupHandler.EditTopic)
+				p.Patch("/groups/{id}/photo", deps.GroupHandler.SetPhoto)
+				p.Get("/groups/{id}/invite-link", deps.GroupHandler.InviteLink)
+				p.Post("/groups/{id}/participants/add", deps.GroupHandler.AddParticipants())
+				p.Post("/groups/{id}/participants/remove", deps.GroupHandler.RemoveParticipants())
+				p.Post("/groups/{id}/participants/promote", deps.GroupHandler.PromoteParticipants())
+				p.Post("/groups/{id}/participants/demote", deps.GroupHandler.DemoteParticipants())
+				p.Delete("/groups/{id}", deps.GroupHandler.Leave)
+			}
+
+			// ----- Status (stories 24h) -----
+			if deps.StatusHandler != nil {
+				p.Get("/statuses", deps.StatusHandler.List)
+				p.Get("/statuses/mine", deps.StatusHandler.ListMine)
+				p.Post("/statuses", deps.StatusHandler.Post)
+			}
+
+			// ----- Templates (quick reply shortcuts) -----
+			if deps.TemplateHandler != nil {
+				p.Get("/templates", deps.TemplateHandler.List)
+				p.Post("/templates", deps.TemplateHandler.Create)
+				p.Patch("/templates/{id}", deps.TemplateHandler.Update)
+				p.Delete("/templates/{id}", deps.TemplateHandler.Delete)
+			}
 
 			// ----- Tags (CRUD) -----
 			p.Get("/tags", deps.TagHandler.List)
