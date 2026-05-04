@@ -31,5 +31,7 @@ CREATE TABLE IF NOT EXISTS statuses (
 
 CREATE INDEX IF NOT EXISTS idx_statuses_sender_jid ON statuses (sender_jid);
 CREATE INDEX IF NOT EXISTS idx_statuses_expires_at ON statuses (expires_at);
--- Ambil status aktif saja (partial index untuk query umum).
-CREATE INDEX IF NOT EXISTS idx_statuses_active     ON statuses (posted_at DESC) WHERE expires_at > NOW();
+-- Index plain (posted_at, expires_at) untuk query "status aktif diurut terbaru".
+-- Partial index dengan predicate `expires_at > NOW()` ditolak Postgres karena
+-- NOW() bukan IMMUTABLE; pakai composite index biasa & filter runtime.
+CREATE INDEX IF NOT EXISTS idx_statuses_active ON statuses (posted_at DESC, expires_at);
