@@ -1,7 +1,7 @@
 // Thin fetch wrapper untuk REST API backend.
 // Header Authorization disuntik otomatis dari authStore (kalau ada token).
 
-import type { AdminStats, Contact, ContactListResponse, LoginResponse, Message, MessageListResponse, MessageReaction, MessageTemplate, Paginated, Role, Status, Tag, User, WAQR, WAStatus } from '@/types/api';
+import type { AdminStats, BusinessProfile, Contact, ContactListResponse, LoginResponse, Message, MessageListResponse, MessageReaction, MessageTemplate, Paginated, Role, Status, Tag, User, WAQR, WAStatus } from '@/types/api';
 
 // getToken: hindari import circular dengan store. Auth store harus
 // memanggil setToken setiap perubahan supaya helper ini bisa dipakai
@@ -138,6 +138,29 @@ export const contacts = {
 		req<Contact>('/api/contacts/' + id + '/archive', {
 			method: 'POST',
 			body: JSON.stringify({ archived }),
+		}),
+	// businessProfile fetch profil business account WA. Server return null kalau
+	// kontak bukan business / belum punya profil. Type lebih longgar (BusinessProfile | null)
+	// karena req<T> generic tidak bisa nyatakan T-or-null secara native.
+	businessProfile: (id: string) => req<BusinessProfile | null>('/api/contacts/' + id + '/business-profile'),
+};
+
+// ---------- Newsletters / Channels ----------
+export const newsletters = {
+	list: () => req<{ items: Contact[] }>('/api/newsletters'),
+	preview: (invite: string) =>
+		req<Contact>('/api/newsletters/preview', {
+			method: 'POST',
+			body: JSON.stringify({ invite }),
+		}),
+	follow: (params: { invite?: string; jid?: string }) =>
+		req<Contact | { ok: true; jid: string }>('/api/newsletters/follow', {
+			method: 'POST',
+			body: JSON.stringify(params),
+		}),
+	unfollow: (jid: string) =>
+		req<{ ok: true; jid: string }>('/api/newsletters/' + encodeURIComponent(jid), {
+			method: 'DELETE',
 		}),
 };
 

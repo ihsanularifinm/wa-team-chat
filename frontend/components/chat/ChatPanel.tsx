@@ -6,6 +6,7 @@ import { Archive, ArchiveRestore, Bell, BellOff, MessageSquare, MoreVertical, Pi
 import { Avatar } from '@/components/ui/Avatar';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { ContactInfoPanel } from '@/components/chat/ContactInfoPanel';
 import { GroupInfoPanel } from '@/components/chat/GroupInfoPanel';
 import { MessageBubble } from '@/components/chat/MessageBubble';
 import { MessageInput } from '@/components/chat/MessageInput';
@@ -47,6 +48,7 @@ export function ChatPanel() {
 	const [typing, setTyping] = React.useState(false);
 	const [showMenu, setShowMenu] = React.useState(false);
 	const [showGroupInfo, setShowGroupInfo] = React.useState(false);
+	const [showContactInfo, setShowContactInfo] = React.useState(false);
 	const scrollRef = React.useRef<HTMLDivElement>(null);
 
 	// Load messages saat contact berubah
@@ -111,6 +113,7 @@ export function ChatPanel() {
 
 	const isMineAssignment = !!me && contact.assigned_agent_id === me.id;
 	const isUnassigned = !contact.assigned_agent_id;
+	const isNewsletter = contact.is_newsletter;
 
 	async function claim() {
 		if (!contact) return;
@@ -189,14 +192,21 @@ export function ChatPanel() {
 		<div className="relative flex h-full flex-1 flex-col bg-wa-panel">
 			{/* Header */}
 			<div className="flex items-center gap-3 border-b border-wa-divider bg-white px-4 py-3 shadow-sm">
-				<Avatar src={contact.avatar_url} name={display} isGroup={contact.is_group} size={40} />
-				<button onClick={() => contact.is_group && setShowGroupInfo(true)} className={'min-w-0 flex-1 text-left ' + (contact.is_group ? 'cursor-pointer hover:opacity-80' : 'cursor-default')} disabled={!contact.is_group}>
+				<Avatar src={contact.avatar_url} name={display} isGroup={contact.is_group || isNewsletter} size={40} />
+				<button
+					onClick={() => {
+						if (contact.is_group) setShowGroupInfo(true);
+						else if (!isNewsletter) setShowContactInfo(true);
+					}}
+					className={'min-w-0 flex-1 text-left ' + (contact.is_group || !isNewsletter ? 'cursor-pointer hover:opacity-80' : 'cursor-default')}
+					disabled={isNewsletter}
+				>
 					<div className="truncate text-sm font-medium text-wa-text">{display}</div>
-					<div className="truncate text-xs text-wa-subtext">{typing ? 'mengetik...' : contact.is_group ? 'Klik untuk lihat info group' : contact.last_seen_at ? 'last seen ' + formatRelative(contact.last_seen_at) : jidToPhone(contact.jid)}</div>
+					<div className="truncate text-xs text-wa-subtext">{typing ? 'mengetik...' : isNewsletter ? 'Channel' + (contact.newsletter_subscribers != null ? ' · ' + contact.newsletter_subscribers.toLocaleString('id-ID') + ' subscriber' : '') : contact.is_group ? 'Klik untuk lihat info group' : contact.last_seen_at ? 'last seen ' + formatRelative(contact.last_seen_at) : jidToPhone(contact.jid)}</div>
 				</button>
 
 				<div className="flex items-center gap-2">
-					{isUnassigned ? (
+					{isNewsletter ? null : isUnassigned ? (
 						<Button size="sm" onClick={claim} className="gap-1">
 							<UserCheck className="h-4 w-4" /> Claim
 						</Button>
@@ -280,10 +290,13 @@ export function ChatPanel() {
 			</div>
 
 			{/* Input */}
-			<MessageInput contactId={contact.id} replyTo={replyTo} onClearReply={() => setReplyTo(null)} />
+			{isNewsletter ? <div className="border-t border-wa-divider bg-wa-panel px-4 py-3 text-center text-xs text-wa-subtext">Channel ini bersifat hanya-baca. Anda tidak bisa mengirim pesan ke sini.</div> : <MessageInput contactId={contact.id} replyTo={replyTo} onClearReply={() => setReplyTo(null)} />}
 
 			{/* Group info slide-over */}
 			{contact.is_group && <GroupInfoPanel contact={contact} open={showGroupInfo} onClose={() => setShowGroupInfo(false)} />}
+
+			{/* Contact info slide-over (DM saja, di luar group/channel) */}
+			{!contact.is_group && !isNewsletter && <ContactInfoPanel contact={contact} open={showContactInfo} onClose={() => setShowContactInfo(false)} />}
 		</div>
 	);
 }

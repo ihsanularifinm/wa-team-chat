@@ -37,7 +37,11 @@ type ContactListOpts struct {
 	Filter  ContactFilter // assignment filter
 	Query   string        // search query (case-insensitive substring di name/push_name/phone/jid)
 	TagIDs  []uuid.UUID   // intersect: kontak harus punya SEMUA tag IDs ini
-	Limit   int
+	// Newsletters menentukan apakah hasil hanya newsletter / hanya non-newsletter.
+	// "" / "exclude" = default: hanya DM + group (newsletter di-filter keluar).
+	// "only" = hanya channel/newsletter.
+	Newsletters string
+	Limit       int
 	Offset  int
 }
 
@@ -89,8 +93,14 @@ func NewContactRepository(pool *pgxpool.Pool) ContactRepository {
 // TIDAK disentuh oleh upsert — kelola via UpdateAssignment terpisah.
 func (r *contactRepo) Upsert(ctx context.Context, c *domain.Contact) (*domain.Contact, error) {
 	const q = `
-		INSERT INTO contacts (id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at)
-		VALUES (COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7, COALESCE($8, NOW()))
+		INSERT INTO contacts (
+			id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at,
+			is_newsletter, newsletter_invite, newsletter_subscribers, newsletter_verified
+		)
+		VALUES (
+			COALESCE($1, gen_random_uuid()), $2, $3, $4, $5, $6, $7, COALESCE($8, NOW()),
+			$9, $10, $11, $12
+		)
 		ON CONFLICT (jid) DO UPDATE SET
 			is_group     = EXCLUDED.is_group OR contacts.is_group,
 			phone        = COALESCE(EXCLUDED.phone, contacts.phone),
@@ -98,10 +108,15 @@ func (r *contactRepo) Upsert(ctx context.Context, c *domain.Contact) (*domain.Co
 			push_name    = COALESCE(EXCLUDED.push_name, contacts.push_name),
 			avatar_url   = COALESCE(EXCLUDED.avatar_url, contacts.avatar_url),
 			last_seen_at = COALESCE(EXCLUDED.last_seen_at, contacts.last_seen_at, NOW()),
+			is_newsletter           = EXCLUDED.is_newsletter OR contacts.is_newsletter,
+			newsletter_invite       = COALESCE(EXCLUDED.newsletter_invite, contacts.newsletter_invite),
+			newsletter_subscribers  = COALESCE(EXCLUDED.newsletter_subscribers, contacts.newsletter_subscribers),
+			newsletter_verified     = EXCLUDED.newsletter_verified OR contacts.newsletter_verified,
 			updated_at   = NOW()
 		RETURNING id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at,
 				  assigned_agent_id, assigned_at,
 				  is_pinned, is_archived, mute_until,
+				  is_newsletter, newsletter_invite, newsletter_subscribers, newsletter_verified,
 				  created_at, updated_at`
 
 	var out domain.Contact
@@ -114,11 +129,16 @@ func (r *contactRepo) Upsert(ctx context.Context, c *domain.Contact) (*domain.Co
 		c.PushName,
 		c.AvatarURL,
 		c.LastSeenAt,
+		c.IsNewsletter,
+		c.NewsletterInvite,
+		c.NewsletterSubscribers,
+		c.NewsletterVerified,
 	).Scan(
 		&out.ID, &out.JID, &out.IsGroup, &out.Phone, &out.Name, &out.PushName,
 		&out.AvatarURL, &out.LastSeenAt,
 		&out.AssignedAgentID, &out.AssignedAt,
 		&out.IsPinned, &out.IsArchived, &out.MuteUntil,
+		&out.IsNewsletter, &out.NewsletterInvite, &out.NewsletterSubscribers, &out.NewsletterVerified,
 		&out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
@@ -140,6 +160,7 @@ func (r *contactRepo) UpdateAssignment(ctx context.Context, id uuid.UUID, agentI
 		RETURNING id, jid, is_group, phone, name, push_name, avatar_url, last_seen_at,
 				  assigned_agent_id, assigned_at,
 				  is_pinned, is_archived, mute_until,
+				  is_newsletter, newsletter_invite, newsletter_subscribers, newsletter_verified,
 				  created_at, updated_at`
 
 	var out domain.Contact
@@ -148,6 +169,7 @@ func (r *contactRepo) UpdateAssignment(ctx context.Context, id uuid.UUID, agentI
 		&out.AvatarURL, &out.LastSeenAt,
 		&out.AssignedAgentID, &out.AssignedAt,
 		&out.IsPinned, &out.IsArchived, &out.MuteUntil,
+		&out.IsNewsletter, &out.NewsletterInvite, &out.NewsletterSubscribers, &out.NewsletterVerified,
 		&out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
@@ -264,6 +286,7 @@ const selectContactCols = `
 	     ), 0)
 	END AS mention_unread_count_for_me,
 	c.is_pinned, c.is_archived, c.mute_until,
+	c.is_newsletter, c.newsletter_invite, c.newsletter_subscribers, c.newsletter_verified,
 	c.created_at, c.updated_at,
 	lm.content AS last_message_preview,
 	lm.message_type AS last_message_type,
@@ -338,6 +361,17 @@ func (r *contactRepo) List(ctx context.Context, opts ContactListOpts) ([]*domain
 		commonArgs = append(commonArgs, opts.AgentID)
 	case ContactFilterUnassigned:
 		whereParts = append(whereParts, "c.assigned_agent_id IS NULL")
+	}
+
+	// Newsletter filter — default exclude supaya tab DM/Group/Mine tidak
+	// tercampur channel feed.
+	switch opts.Newsletters {
+	case "only":
+		whereParts = append(whereParts, "c.is_newsletter = TRUE")
+	case "include":
+		// no extra filter
+	default:
+		whereParts = append(whereParts, "c.is_newsletter = FALSE")
 	}
 
 	if q := strings.TrimSpace(opts.Query); q != "" {
@@ -425,6 +459,7 @@ func (r *contactRepo) scanOne(row pgx.Row) (*domain.Contact, error) {
 		&c.UnreadCountForMe,
 		&c.MentionUnreadCountForMe,
 		&c.IsPinned, &c.IsArchived, &c.MuteUntil,
+		&c.IsNewsletter, &c.NewsletterInvite, &c.NewsletterSubscribers, &c.NewsletterVerified,
 		&c.CreatedAt, &c.UpdatedAt,
 		&c.LastMessagePreview, &c.LastMessageType, &c.LastMessageFromMe,
 		&c.LastMessageAt, &c.LastMessageSenderName,
@@ -450,6 +485,7 @@ func (r *contactRepo) scanOneRows(rows pgx.Rows) (*domain.Contact, error) {
 		&c.UnreadCountForMe,
 		&c.MentionUnreadCountForMe,
 		&c.IsPinned, &c.IsArchived, &c.MuteUntil,
+		&c.IsNewsletter, &c.NewsletterInvite, &c.NewsletterSubscribers, &c.NewsletterVerified,
 		&c.CreatedAt, &c.UpdatedAt,
 		&c.LastMessagePreview, &c.LastMessageType, &c.LastMessageFromMe,
 		&c.LastMessageAt, &c.LastMessageSenderName,

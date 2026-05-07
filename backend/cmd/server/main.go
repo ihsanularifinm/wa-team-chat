@@ -112,6 +112,7 @@ func main() {
 	groupUC := usecase.NewGroupUseCase(contactRepo, waManager, hub)
 	statusUC := usecase.NewStatusUseCase(statusRepo, waManager, hub)
 	templateUC := usecase.NewTemplateUseCase(templateRepo)
+	newsletterUC := usecase.NewNewsletterUseCase(contactRepo, waManager, hub)
 
 	// 8. HTTP handlers
 	mediaHandler, err := httpDelivery.NewMediaHandler(cfg.UploadsDir)
@@ -130,7 +131,8 @@ func main() {
 		AdminHandler:    httpDelivery.NewAdminHandler(userRepo, contactRepo, messageRepo, waManager),
 		GroupHandler:    httpDelivery.NewGroupHandler(groupUC),
 		StatusHandler:   httpDelivery.NewStatusHandler(statusUC),
-		TemplateHandler: httpDelivery.NewTemplateHandler(templateUC),
+		TemplateHandler:   httpDelivery.NewTemplateHandler(templateUC),
+		NewsletterHandler: httpDelivery.NewNewsletterHandler(newsletterUC),
 		JWTManager:      jwtMgr,
 		CORSOrigins:     cfg.CORSOrigins,
 	})

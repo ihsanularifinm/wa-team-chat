@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { Check, CheckCheck, Clock, AlertCircle, FileText, Download, Smile, Star } from 'lucide-react';
+import { Check, CheckCheck, Clock, AlertCircle, FileText, Download, Phone, PhoneIncoming, PhoneMissed, PhoneOff, Smile, Star } from 'lucide-react';
 
 import { messages as messagesApi } from '@/lib/api';
 import { cn, withMediaAuth } from '@/lib/utils';
@@ -108,8 +108,40 @@ function QuotedPreview({ message }: { message: Message }) {
 	);
 }
 
+// Map state call ke label + ikon untuk render bubble panggilan.
+function callBubbleProps(state: string | null | undefined): { label: string; icon: React.ReactNode; color: string } {
+	switch ((state || '').toLowerCase()) {
+		case 'missed':
+			return { label: 'Panggilan tidak terjawab', icon: <PhoneMissed className="h-4 w-4" />, color: 'text-red-600' };
+		case 'rejected':
+			return { label: 'Panggilan ditolak', icon: <PhoneOff className="h-4 w-4" />, color: 'text-orange-600' };
+		case 'answered':
+			return { label: 'Panggilan masuk', icon: <PhoneIncoming className="h-4 w-4" />, color: 'text-emerald-600' };
+		case 'ringing':
+			return { label: 'Panggilan masuk...', icon: <Phone className="h-4 w-4 animate-pulse" />, color: 'text-wa-accent' };
+		default:
+			return { label: 'Panggilan berakhir', icon: <Phone className="h-4 w-4" />, color: 'text-wa-subtext' };
+	}
+}
+
 export function MessageBubble({ message, showSender, senderName }: MessageBubbleProps) {
 	const isOut = message.is_from_me;
+	// Bubble call: render khusus, tanpa media/quoted/reaction.
+	if (message.message_type === 'call') {
+		const cb = callBubbleProps(message.content);
+		return (
+			<div className={cn('flex animate-fade-in', isOut ? 'justify-end' : 'justify-start')}>
+				<div className="flex items-center gap-2 rounded-lg bg-white/70 px-3 py-2 text-xs shadow-sm border border-wa-divider">
+					<span className={cn('flex items-center gap-1.5 font-medium', cb.color)}>
+						{cb.icon}
+						{cb.label}
+					</span>
+					<span className="text-wa-subtext">·</span>
+					<span className="text-wa-subtext">{formatChatTime(message.timestamp)}</span>
+				</div>
+			</div>
+		);
+	}
 	const hasMedia = message.message_type !== 'text' && !!message.media_url;
 	const text = hasMedia ? (message.message_type === 'document' ? (message.content && message.content.length > 50 ? message.content : null) : message.content) : message.content;
 

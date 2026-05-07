@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.mau.fi/whatsmeow/types"
 
 	"github.com/zs/wa-team-chat/backend/internal/domain"
 	"github.com/zs/wa-team-chat/backend/internal/repository"
@@ -101,6 +102,22 @@ func (u *ChatUseCase) GetContact(ctx context.Context, id, agentID uuid.UUID) (*d
 		}
 	}
 	return c, nil
+}
+
+// BusinessProfile fetch profil business account WA (alamat, email, kategori,
+// jam operasional). Return nil + nil error kalau kontak bukan business account
+// atau belum punya profil.
+//
+// Tidak di-cache — caller idealnya fetch on-demand saat user buka info panel.
+func (u *ChatUseCase) BusinessProfile(ctx context.Context, contactID uuid.UUID) (*types.BusinessProfile, error) {
+	c, err := u.contacts.FindByID(ctx, contactID, uuid.Nil)
+	if err != nil {
+		return nil, err
+	}
+	if u.wa == nil {
+		return nil, errors.New("whatsapp manager belum di-inject")
+	}
+	return u.wa.GetBusinessProfile(ctx, c.JID)
 }
 
 // AttachTag pasang tag ke kontak.

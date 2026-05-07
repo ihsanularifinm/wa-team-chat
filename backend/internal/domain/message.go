@@ -14,6 +14,10 @@ const (
 	MsgTypeVideo    = "video"
 	MsgTypeDocument = "document"
 	MsgTypeSticker  = "sticker"
+	// MsgTypeCall menandai entry "log panggilan" (audio/video). Content
+	// berisi label state ringkas ("missed"/"answered"/"rejected"/"ended"),
+	// FE menampilkan dengan ikon dedicated.
+	MsgTypeCall = "call"
 )
 
 // DeliveryStatus menggambarkan progres pengiriman pesan outgoing.

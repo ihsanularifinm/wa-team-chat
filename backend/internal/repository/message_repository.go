@@ -47,6 +47,10 @@ type MessageRepository interface {
 	SetStarredByWAID(ctx context.Context, waMsgID string, starred bool) error
 	// ListStarred mengembalikan pesan yang starred, terbaru dulu.
 	ListStarred(ctx context.Context, limit int) ([]*domain.Message, error)
+	// UpdateContentByWAID set kolom content untuk pesan tertentu. Dipakai
+	// untuk update entry call saat menerima CallTerminate (state berubah
+	// dari "ringing" → "missed"/"answered"/"rejected"/"ended").
+	UpdateContentByWAID(ctx context.Context, waMsgID, content string) error
 }
 
 type messageRepo struct {
@@ -362,6 +366,21 @@ func (r *messageRepo) SetStarredByWAID(ctx context.Context, waMsgID string, star
 	_, err := r.pool.Exec(ctx, q, waMsgID, starred)
 	if err != nil {
 		return fmt.Errorf("set starred by wa id: %w", err)
+	}
+	return nil
+}
+
+// UpdateContentByWAID hanya men-set kolom content. Dipakai oleh handler call
+// untuk menulis state final ("missed", "answered", dll) saat CallTerminate
+// tiba. Tidak menggeser timestamp / delivery status.
+func (r *messageRepo) UpdateContentByWAID(ctx context.Context, waMsgID, content string) error {
+	if waMsgID == "" {
+		return nil
+	}
+	const q = `UPDATE messages SET content = $2 WHERE wa_message_id = $1`
+	_, err := r.pool.Exec(ctx, q, waMsgID, content)
+	if err != nil {
+		return fmt.Errorf("update content by wa id: %w", err)
 	}
 	return nil
 }

@@ -22,8 +22,9 @@ type RouterDeps struct {
 	UserHandler     *UserHandler
 	AdminHandler    *AdminHandler
 	GroupHandler    *GroupHandler
-	StatusHandler   *StatusHandler
-	TemplateHandler *TemplateHandler
+	StatusHandler     *StatusHandler
+	TemplateHandler   *TemplateHandler
+	NewsletterHandler *NewsletterHandler
 	JWTManager      *jwt.Manager
 	CORSOrigins     []string
 }
@@ -90,6 +91,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 			// ----- Inbox (contact + messages) -----
 			p.Get("/contacts", deps.ChatHandler.ListContacts)
 			p.Get("/contacts/{id}/messages", deps.ChatHandler.ListMessages)
+			p.Get("/contacts/{id}/business-profile", deps.ChatHandler.BusinessProfile)
 			p.Post("/contacts/{id}/messages", deps.ChatHandler.SendMessage)
 			p.Post("/contacts/{id}/media", deps.ChatHandler.SendMedia)
 			p.Post("/contacts/{id}/typing", deps.ChatHandler.Typing)
@@ -136,6 +138,14 @@ func NewRouter(deps RouterDeps) http.Handler {
 				p.Post("/templates", deps.TemplateHandler.Create)
 				p.Patch("/templates/{id}", deps.TemplateHandler.Update)
 				p.Delete("/templates/{id}", deps.TemplateHandler.Delete)
+			}
+
+			// ----- Newsletter / Channels -----
+			if deps.NewsletterHandler != nil {
+				p.Get("/newsletters", deps.NewsletterHandler.List)
+				p.Post("/newsletters/preview", deps.NewsletterHandler.Preview)
+				p.Post("/newsletters/follow", deps.NewsletterHandler.Follow)
+				p.Delete("/newsletters/{jid}", deps.NewsletterHandler.Unfollow)
 			}
 
 			// ----- Tags (CRUD) -----

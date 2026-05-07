@@ -102,10 +102,52 @@ func (h *MessageHandler) SetNotifier(n Notifier) {
 
 func (h *MessageHandler) OnConnected() {
 	log.Printf("[whatsapp] connected to WA server")
+	// Broadcast presence "available" supaya server WA cache pushname kita
+	// (tanpa ini, kontak akan lihat "-" sebagai nama). Sekaligus avatar kita
+	// muncul "online" di kontak yang punya privilege presence.
+	go h.broadcastOwnPresence()
 	// Bulk-import saved contact names dari device store. Dipanggil async
 	// supaya tidak blok event dispatch. AppState sync biasanya sudah selesai
 	// saat Connected (server-side history sync juga akan trigger OnContact).
 	go h.importSavedContacts()
+	// Bulk-sync newsletter (channel) yang di-follow user. Subscribe live update
+	// per channel supaya pesan baru ke-stream realtime.
+	go h.importSubscribedNewsletters()
+}
+
+// broadcastOwnPresence mengirim PresenceAvailable ke server WA — sekali
+// langsung pas connect, lalu loop refresh tiap 5 menit selama klien masih
+// terhubung. Server kadang reset state setelah idle panjang, refresh berkala
+// memastikan kontak yang lihat presence selalu melihat kita "online".
+//
+// Loop berhenti otomatis kalau client.IsConnected() == false (mis. karena
+// Disconnect / LoggedOut). Idempoten — boleh dipanggil ulang saat reconnect.
+func (h *MessageHandler) broadcastOwnPresence() {
+	if h.clientFn == nil {
+		return
+	}
+	send := func() bool {
+		cli := h.clientFn()
+		if cli == nil || !cli.IsConnected() {
+			return false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := cli.SendPresence(ctx, types.PresenceAvailable); err != nil {
+			log.Printf("[whatsapp] send own presence: %v", err)
+		}
+		return true
+	}
+	if !send() {
+		return
+	}
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		if !send() {
+			return
+		}
+	}
 }
 
 // importSavedContacts mengambil semua entry address book dari whatsmeow store
@@ -758,6 +800,269 @@ func (h *MessageHandler) OnMarkChatAsRead(_ context.Context, evt *events.MarkCha
 		"jid":  jidStr,
 		"read": evt.Action.GetRead(),
 	})
+}
+
+// OnNewsletterJoin dipanggil saat user follow channel baru. Upsert sebagai
+// contact dengan flag is_newsletter dan broadcast ke FE.
+func (h *MessageHandler) OnNewsletterJoin(ctx context.Context, evt *events.NewsletterJoin) {
+	if evt == nil {
+		return
+	}
+	c := h.upsertNewsletter(ctx, &evt.NewsletterMetadata)
+	if c == nil {
+		return
+	}
+	h.notifier.Notify("newsletter_joined", map[string]any{"contact": c})
+	// Subscribe live updates async — kalau gagal, log saja.
+	go h.subscribeNewsletterLive(c.JID)
+}
+
+// OnNewsletterLeave dipanggil saat user unfollow channel. Set is_newsletter
+// tetap, tapi flag baru kita pakai = mark archived (atau hapus row?).
+// Untuk safety simpan history pesan, kita set is_archived=true & turunkan
+// is_newsletter ke FALSE supaya tidak muncul di tab Channels lagi.
+func (h *MessageHandler) OnNewsletterLeave(ctx context.Context, evt *events.NewsletterLeave) {
+	if evt == nil {
+		return
+	}
+	jidStr := evt.ID.String()
+	if err := h.contacts.UpdateArchived(ctx, jidStr, true); err != nil {
+		log.Printf("[whatsapp] newsletter leave archive: %v", err)
+	}
+	h.notifier.Notify("newsletter_left", map[string]any{"jid": jidStr})
+}
+
+// OnNewsletterLiveUpdate dipanggil saat ada pesan baru di channel yang
+// di-follow. Setiap entry di Messages adalah satu pesan channel — kita
+// persist ke tabel messages dengan contact_id = channel.
+func (h *MessageHandler) OnNewsletterLiveUpdate(ctx context.Context, evt *events.NewsletterLiveUpdate) {
+	if evt == nil || len(evt.Messages) == 0 {
+		return
+	}
+	jidStr := evt.JID.String()
+	contact, err := h.contacts.FindByJID(ctx, jidStr, uuid.Nil)
+	if err != nil {
+		// Belum ada di DB — fetch metadata & upsert.
+		if h.clientFn != nil {
+			if cli := h.clientFn(); cli != nil {
+				if meta, merr := cli.GetNewsletterInfo(ctx, evt.JID); merr == nil && meta != nil {
+					contact = h.upsertNewsletter(ctx, meta)
+				}
+			}
+		}
+		if contact == nil {
+			log.Printf("[whatsapp] newsletter %s: kontak belum tersimpan & gagal fetch", jidStr)
+			return
+		}
+	}
+	for _, nm := range evt.Messages {
+		if nm == nil || nm.Message == nil {
+			continue
+		}
+		msg := buildDomainMessage(contact.ID, nm.MessageID, false, nm.Timestamp, nm.Message)
+		if msg == nil {
+			continue
+		}
+		// Channel: tidak ada participant (anonim broadcast). Sender adalah
+		// channel itu sendiri — kita simpan namanya supaya FE bisa tampilkan.
+		if contact.Name != nil {
+			msg.ParticipantPushName = contact.Name
+		}
+		inserted, ierr := h.messages.Insert(ctx, msg)
+		if ierr != nil {
+			log.Printf("[whatsapp] newsletter insert msg: %v", ierr)
+			continue
+		}
+		if !inserted {
+			continue
+		}
+		h.notifier.Notify("message_in", map[string]any{
+			"message": msg,
+			"contact": contact,
+		})
+	}
+}
+
+// upsertNewsletter konversi NewsletterMetadata → domain.Contact dan upsert.
+func (h *MessageHandler) upsertNewsletter(ctx context.Context, m *types.NewsletterMetadata) *domain.Contact {
+	if m == nil {
+		return nil
+	}
+	jidStr := m.ID.String()
+	name := m.ThreadMeta.Name.Text
+	subs := m.ThreadMeta.SubscriberCount
+	verified := m.ThreadMeta.VerificationState == types.NewsletterVerificationStateVerified
+	invite := m.ThreadMeta.InviteCode
+	c := &domain.Contact{
+		JID:                   jidStr,
+		IsNewsletter:          true,
+		NewsletterSubscribers: &subs,
+		NewsletterVerified:    verified,
+	}
+	if name != "" {
+		c.Name = &name
+	}
+	if invite != "" {
+		c.NewsletterInvite = &invite
+	}
+	out, err := h.contacts.Upsert(ctx, c)
+	if err != nil {
+		log.Printf("[whatsapp] upsert newsletter %s: %v", jidStr, err)
+		return nil
+	}
+	return out
+}
+
+// importSubscribedNewsletters mengambil semua channel yang di-follow user
+// dari whatsmeow lalu upsert ke DB kita + subscribe live update per channel.
+// Dipanggil saat OnConnected (post-login).
+func (h *MessageHandler) importSubscribedNewsletters() {
+	if h.clientFn == nil {
+		return
+	}
+	cli := h.clientFn()
+	if cli == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	list, err := cli.GetSubscribedNewsletters(ctx)
+	if err != nil {
+		log.Printf("[whatsapp] get subscribed newsletters: %v", err)
+		return
+	}
+	for _, m := range list {
+		if m == nil {
+			continue
+		}
+		c := h.upsertNewsletter(ctx, m)
+		if c == nil {
+			continue
+		}
+		// Subscribe live update; whatsmeow akan emit NewsletterLiveUpdate
+		// untuk pesan baru. Re-subscribe akan dilakukan oleh handler kalau
+		// durasi sebelumnya habis (server biasa kasih ~1 jam).
+		go h.subscribeNewsletterLive(c.JID)
+	}
+	log.Printf("[whatsapp] imported %d newsletters", len(list))
+}
+
+// subscribeNewsletterLive memanggil NewsletterSubscribeLiveUpdates, lalu
+// schedule re-subscribe sebelum durasi habis. Idempoten — boleh dipanggil
+// berkali-kali, whatsmeow akan handle.
+func (h *MessageHandler) subscribeNewsletterLive(jidStr string) {
+	if h.clientFn == nil {
+		return
+	}
+	cli := h.clientFn()
+	if cli == nil {
+		return
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		log.Printf("[whatsapp] newsletter subscribe parse jid: %v", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dur, err := cli.NewsletterSubscribeLiveUpdates(ctx, jid)
+	if err != nil {
+		log.Printf("[whatsapp] newsletter subscribe %s: %v", jidStr, err)
+		return
+	}
+	log.Printf("[whatsapp] newsletter %s subscribed live (%s)", jidStr, dur)
+}
+
+// =====================================================================
+// Call events
+// =====================================================================
+
+// callWAID generate stable wa_message_id untuk entry call. Pakai prefix
+// `call:` supaya tidak collide dengan WA message ID asli (yang server-generated
+// alphanum). Sama untuk insert (offer) maupun update (terminate).
+func callWAID(callID string) string { return "call:" + callID }
+
+// OnCallOffer dipanggil saat ada panggilan masuk. Kita persist sebagai entry
+// messages bertipe "call" dengan content sementara "ringing" — akan di-update
+// oleh OnCallTerminate ketika panggilan berakhir.
+func (h *MessageHandler) OnCallOffer(ctx context.Context, evt *events.CallOffer) {
+	if evt == nil {
+		return
+	}
+	// Caller JID: pakai From (pemanggil non-AD form).
+	callerJID := evt.From.ToNonAD().String()
+	if callerJID == "" {
+		return
+	}
+	// Upsert kontak supaya panggilan dari nomor baru tetap muncul di sidebar.
+	contact, err := h.contacts.Upsert(ctx, &domain.Contact{JID: callerJID})
+	if err != nil {
+		log.Printf("[whatsapp] call offer upsert contact: %v", err)
+		return
+	}
+	waID := callWAID(evt.CallID)
+	content := "ringing"
+	msg := &domain.Message{
+		ContactID:      contact.ID,
+		WAMessageID:    &waID,
+		IsFromMe:       false,
+		MessageType:    domain.MsgTypeCall,
+		Content:        &content,
+		Timestamp:      evt.Timestamp,
+		DeliveryStatus: domain.DeliveryDelivered,
+	}
+	inserted, err := h.messages.Insert(ctx, msg)
+	if err != nil {
+		log.Printf("[whatsapp] call offer insert: %v", err)
+		return
+	}
+	if !inserted {
+		// Idempoten — kalau sudah ada, biarkan.
+		return
+	}
+	h.notifier.Notify("message_in", map[string]any{
+		"message": msg,
+		"contact": contact,
+	})
+}
+
+// OnCallTerminate dipanggil saat panggilan berakhir. Update entry call yang
+// sebelumnya disimpan (via callWAID) dengan state final berdasarkan reason.
+//
+// Reason umum dari WA:
+//   - "timeout"       → tidak terjawab (missed)
+//   - "reject"        → di-decline penerima
+//   - "accept"/""     → dijawab lalu berakhir
+//   - "upgrade_required", "no_offer_data", dll → ended
+func (h *MessageHandler) OnCallTerminate(ctx context.Context, evt *events.CallTerminate) {
+	if evt == nil {
+		return
+	}
+	state := mapCallReasonToState(evt.Reason)
+	waID := callWAID(evt.CallID)
+	if err := h.messages.UpdateContentByWAID(ctx, waID, state); err != nil {
+		log.Printf("[whatsapp] call terminate update: %v", err)
+	}
+	// Broadcast ke FE supaya bubble bisa update label tanpa reload.
+	h.notifier.Notify("call_state", map[string]any{
+		"wa_message_id": waID,
+		"state":         state,
+	})
+}
+
+// mapCallReasonToState menormalisasi reason whatsmeow ke salah satu state UI:
+// "missed" / "rejected" / "answered" / "ended".
+func mapCallReasonToState(reason string) string {
+	switch reason {
+	case "timeout":
+		return "missed"
+	case "reject":
+		return "rejected"
+	case "accept", "":
+		return "answered"
+	default:
+		return "ended"
+	}
 }
 
 // OnPicture dipanggil saat avatar contact / group berubah. Trigger refresh

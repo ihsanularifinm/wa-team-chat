@@ -34,6 +34,14 @@ type Contact struct {
 	CreatedAt               time.Time  `json:"created_at"`
 	UpdatedAt               time.Time  `json:"updated_at"`
 
+	// Newsletter / Channel fields. Aktif kalau IsNewsletter=true. JID
+	// channel berformat `<id>@newsletter`. Channel bersifat read-only:
+	// pesan keluar (is_from_me) tidak pernah ada karena kita hanya follower.
+	IsNewsletter          bool    `json:"is_newsletter"`
+	NewsletterInvite      *string `json:"newsletter_invite,omitempty"`
+	NewsletterSubscribers *int    `json:"newsletter_subscribers,omitempty"`
+	NewsletterVerified    bool    `json:"newsletter_verified"`
+
 	// Denormalized last-message preview untuk sidebar (dihitung lewat
 	// LATERAL subquery di List / FindBy*). Nil artinya belum ada pesan.
 	LastMessagePreview    *string    `json:"last_message_preview,omitempty"`

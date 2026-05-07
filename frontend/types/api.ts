@@ -57,6 +57,12 @@ export interface Contact {
 	is_archived: boolean;
 	mute_until?: string | null;
 	tags: Tag[];
+	// Newsletter / Channel fields. Aktif kalau is_newsletter=true; JID
+	// channel berformat `<id>@newsletter`. Channel bersifat read-only.
+	is_newsletter: boolean;
+	newsletter_invite?: string | null;
+	newsletter_subscribers?: number | null;
+	newsletter_verified: boolean;
 	created_at: string;
 	updated_at: string;
 	// Last-message preview (denormalized dari backend untuk sidebar).
@@ -95,7 +101,29 @@ export interface Status {
 	created_at: string;
 }
 
-export type MessageType = 'text' | 'image' | 'audio' | 'video' | 'document' | 'sticker';
+// BusinessProfile = profil business account WA (jika kontak adalah business).
+// Mirror dari go.mau.fi/whatsmeow/types.BusinessProfile.
+export interface BusinessProfileCategory {
+	id: string;
+	name: string;
+}
+export interface BusinessHoursConfig {
+	day_of_week: string;
+	mode: string;
+	open_time: string;
+	close_time: string;
+}
+export interface BusinessProfile {
+	jid: string;
+	address: string;
+	email: string;
+	categories: BusinessProfileCategory[] | null;
+	profile_options?: Record<string, string> | null;
+	business_hours_time_zone: string;
+	business_hours: BusinessHoursConfig[] | null;
+}
+
+export type MessageType = 'text' | 'image' | 'audio' | 'video' | 'document' | 'sticker' | 'call';
 export type DeliveryStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'played' | 'failed';
 
 export interface Message {
@@ -237,6 +265,9 @@ export type WSEvent =
 	| { type: 'status_received'; data: { status: Status } }
 	| { type: 'status_posted'; data: { status: Status } }
 	| { type: 'message_starred'; data: { message_id?: string; wa_message_id?: string; starred: boolean } }
+	| { type: 'call_state'; data: { wa_message_id: string; state: string } }
+	| { type: 'newsletter_joined'; data: { contact: Contact } }
+	| { type: 'newsletter_left'; data: { jid: string } }
 	| { type: 'contact_updated_name'; data: { jid: string; name?: string | null } }
 	| { type: 'contacts_reloaded'; data: { reason: string } }
 	| {

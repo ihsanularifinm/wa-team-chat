@@ -51,6 +51,14 @@ type EventHandler interface {
 	OnMarkChatAsRead(ctx context.Context, evt *events.MarkChatAsRead)
 	OnStar(ctx context.Context, evt *events.Star)
 	OnContact(ctx context.Context, evt *events.Contact)
+	// Newsletter / Channel events.
+	OnNewsletterJoin(ctx context.Context, evt *events.NewsletterJoin)
+	OnNewsletterLeave(ctx context.Context, evt *events.NewsletterLeave)
+	OnNewsletterLiveUpdate(ctx context.Context, evt *events.NewsletterLiveUpdate)
+	// Call events. Dispatch cuma 2 yang kita persist: offer (call masuk) +
+	// terminate (panggilan berakhir / di-decline / missed).
+	OnCallOffer(ctx context.Context, evt *events.CallOffer)
+	OnCallTerminate(ctx context.Context, evt *events.CallTerminate)
 }
 
 // Manager adalah singleton untuk satu akun WhatsApp aktif.
@@ -285,6 +293,16 @@ func (m *Manager) dispatch(rawEvt interface{}) {
 		m.handler.OnStar(ctx, evt)
 	case *events.Contact:
 		m.handler.OnContact(ctx, evt)
+	case *events.NewsletterJoin:
+		m.handler.OnNewsletterJoin(ctx, evt)
+	case *events.NewsletterLeave:
+		m.handler.OnNewsletterLeave(ctx, evt)
+	case *events.NewsletterLiveUpdate:
+		m.handler.OnNewsletterLiveUpdate(ctx, evt)
+	case *events.CallOffer:
+		m.handler.OnCallOffer(ctx, evt)
+	case *events.CallTerminate:
+		m.handler.OnCallTerminate(ctx, evt)
 	}
 }
 
@@ -466,6 +484,24 @@ func (m *Manager) SendStatusText(ctx context.Context, text string, backgroundARG
 		return "", time.Time{}, fmt.Errorf("send status: %w", err)
 	}
 	return resp.ID, resp.Timestamp, nil
+}
+
+// SendOwnPresence mem-broadcast presence akun kita (available / unavailable)
+// ke server WhatsApp. Diperlukan minimal sekali setelah connect supaya server
+// tahu pushname kita; tanpa itu, kontak akan lihat "-" sebagai nama.
+//
+// `available` = online (kontak yang punya privilege lihat presence kita akan
+// melihat avatar bawah label "online"). `unavailable` = offline.
+func (m *Manager) SendOwnPresence(ctx context.Context, available bool) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	state := types.PresenceUnavailable
+	if available {
+		state = types.PresenceAvailable
+	}
+	return c.SendPresence(ctx, state)
 }
 
 // SendTyping mengirim chat presence (typing/paused) ke kontak. Dipanggil saat
@@ -1050,4 +1086,101 @@ func (m *Manager) JoinGroupWithLink(ctx context.Context, code string) (string, e
 		return "", err
 	}
 	return jid.String(), nil
+}
+
+// =====================================================================
+// Newsletter / Channel wrappers
+// =====================================================================
+
+// GetSubscribedNewsletters mengembalikan semua channel yang di-follow user.
+// Dipakai saat post-login untuk sync ke tabel contacts.
+func (m *Manager) GetSubscribedNewsletters(ctx context.Context) ([]*types.NewsletterMetadata, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return nil, err
+	}
+	return c.GetSubscribedNewsletters(ctx)
+}
+
+// GetNewsletterInfo fetch metadata channel berdasarkan JID.
+func (m *Manager) GetNewsletterInfo(ctx context.Context, jidStr string) (*types.NewsletterMetadata, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return nil, err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return nil, fmt.Errorf("parse jid: %w", err)
+	}
+	return c.GetNewsletterInfo(ctx, jid)
+}
+
+// GetNewsletterInfoWithInvite fetch metadata channel via invite code (tanpa
+// follow). Pakai untuk preview sebelum FollowNewsletter.
+func (m *Manager) GetNewsletterInfoWithInvite(ctx context.Context, code string) (*types.NewsletterMetadata, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return nil, err
+	}
+	const prefix = "https://whatsapp.com/channel/"
+	if len(code) > len(prefix) && code[:len(prefix)] == prefix {
+		code = code[len(prefix):]
+	}
+	return c.GetNewsletterInfoWithInvite(ctx, code)
+}
+
+// FollowNewsletter subscribe ke channel by JID.
+func (m *Manager) FollowNewsletter(ctx context.Context, jidStr string) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("parse jid: %w", err)
+	}
+	return c.FollowNewsletter(ctx, jid)
+}
+
+// UnfollowNewsletter unsubscribe dari channel.
+func (m *Manager) UnfollowNewsletter(ctx context.Context, jidStr string) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("parse jid: %w", err)
+	}
+	return c.UnfollowNewsletter(ctx, jid)
+}
+
+// GetBusinessProfile fetch profil business account WhatsApp (alamat, email,
+// kategori, jam operasional). Return nil + nil error kalau bukan business
+// account.
+func (m *Manager) GetBusinessProfile(ctx context.Context, jidStr string) (*types.BusinessProfile, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return nil, err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return nil, fmt.Errorf("parse jid: %w", err)
+	}
+	return c.GetBusinessProfile(ctx, jid)
+}
+
+// SubscribeNewsletterLiveUpdates mendaftarkan klien untuk menerima event
+// NewsletterLiveUpdate dari channel ini. Return durasi validitas subscription
+// — caller harus re-subscribe sebelum durasi habis.
+func (m *Manager) SubscribeNewsletterLiveUpdates(ctx context.Context, jidStr string) (time.Duration, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return 0, err
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return 0, fmt.Errorf("parse jid: %w", err)
+	}
+	return c.NewsletterSubscribeLiveUpdates(ctx, jid)
 }

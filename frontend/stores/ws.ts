@@ -180,6 +180,27 @@ function handleEvent(event: WSEvent): void {
 			break;
 		}
 
+		case 'call_state': {
+			// Update content bubble call yang sebelumnya disisipkan dengan
+			// state "ringing" → state final ("missed"/"answered"/"rejected"/"ended").
+			const { wa_message_id, state } = event.data;
+			if (wa_message_id) messages.patchByWAID(wa_message_id, { content: state });
+			break;
+		}
+
+		case 'newsletter_joined': {
+			// Channel baru di-follow (dari device lain atau dari kita sendiri).
+			contacts.upsert(event.data.contact);
+			break;
+		}
+		case 'newsletter_left': {
+			// Channel di-unfollow. Patch lokal supaya hilang dari tab Channels
+			// (backend juga set is_archived=true).
+			const id = contacts.findIdByJID(event.data.jid);
+			if (id) contacts.patch(id, { is_archived: true, is_newsletter: false });
+			break;
+		}
+
 		case 'contact_updated_name': {
 			const { jid, name } = event.data;
 			contacts.patchByJID(jid, { name: name ?? null });

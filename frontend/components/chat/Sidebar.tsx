@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { CircleDot, LogOut, Plus, Search, Settings, UserPlus, Users, X } from 'lucide-react';
+import { CircleDot, LogOut, Megaphone, Plus, Search, Settings, UserPlus, Users, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
 import { Avatar } from '@/components/ui/Avatar';
@@ -10,16 +10,18 @@ import { ContactItem } from '@/components/chat/ContactItem';
 import { CreateGroupDialog } from '@/components/chat/CreateGroupDialog';
 import { Input } from '@/components/ui/Input';
 import { JoinGroupDialog } from '@/components/chat/JoinGroupDialog';
+import { FollowChannelDialog } from '@/components/chat/FollowChannelDialog';
 import { StatusPanel } from '@/components/chat/StatusPanel';
 import { useAuthStore } from '@/stores/auth';
 import { useContactsStore } from '@/stores/contacts';
 import { useTagsStore } from '@/stores/tags';
 import { cn } from '@/lib/utils';
 
-const TABS: Array<{ id: 'mine' | 'unassigned' | 'all'; label: string }> = [
+const TABS: Array<{ id: 'mine' | 'unassigned' | 'all' | 'newsletters'; label: string }> = [
 	{ id: 'mine', label: 'Saya' },
 	{ id: 'unassigned', label: 'Belum di-claim' },
 	{ id: 'all', label: 'Semua' },
+	{ id: 'newsletters', label: 'Channels' },
 ];
 
 export function Sidebar() {
@@ -45,6 +47,7 @@ export function Sidebar() {
 	// Group dialogs + status panel
 	const [showCreateGroup, setShowCreateGroup] = React.useState(false);
 	const [showJoinGroup, setShowJoinGroup] = React.useState(false);
+	const [showFollowChannel, setShowFollowChannel] = React.useState(false);
 	const [showGroupMenu, setShowGroupMenu] = React.useState(false);
 	const [showStatus, setShowStatus] = React.useState(false);
 
@@ -111,6 +114,15 @@ export function Sidebar() {
 								>
 									<UserPlus className="h-4 w-4" /> Gabung via Link
 								</button>
+								<button
+									onClick={() => {
+										setShowGroupMenu(false);
+										setShowFollowChannel(true);
+									}}
+									className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm text-wa-text hover:bg-wa-panel"
+								>
+									<Megaphone className="h-4 w-4" /> Follow Channel
+								</button>
 							</div>
 						</>
 					)}
@@ -127,6 +139,14 @@ export function Sidebar() {
 
 			<CreateGroupDialog open={showCreateGroup} onClose={() => setShowCreateGroup(false)} onCreated={(c) => setActive(c.id)} />
 			<JoinGroupDialog open={showJoinGroup} onClose={() => setShowJoinGroup(false)} onJoined={(c) => setActive(c.id)} />
+			<FollowChannelDialog
+				open={showFollowChannel}
+				onClose={() => setShowFollowChannel(false)}
+				onFollowed={(c) => {
+					setFilter('newsletters');
+					setActive(c.id);
+				}}
+			/>
 			<StatusPanel open={showStatus} onClose={() => setShowStatus(false)} />
 
 			{/* Search */}

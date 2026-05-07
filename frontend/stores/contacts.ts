@@ -2,10 +2,10 @@
 
 import { create } from 'zustand';
 
-import { contacts as contactsApi, type ListContactsParams } from '@/lib/api';
+import { contacts as contactsApi, newsletters as newslettersApi, type ListContactsParams } from '@/lib/api';
 import type { Contact, Tag } from '@/types/api';
 
-type Filter = 'all' | 'mine' | 'unassigned';
+type Filter = 'all' | 'mine' | 'unassigned' | 'newsletters';
 
 // Pastikan field array tidak pernah null. Backend lama / event WS lawas
 // kadang kirim `tags: null`; normalisasi di sini supaya komponen aman pakai
@@ -62,6 +62,19 @@ export const useContactsStore = create<ContactsState>((set, get) => ({
 		const state = get();
 		set({ loading: true, error: null });
 		try {
+			// Filter 'newsletters' pakai endpoint terpisah karena backend
+			// /api/contacts default-nya exclude is_newsletter=true.
+			if (state.filter === 'newsletters') {
+				const res = await newslettersApi.list();
+				const byId: Record<string, Contact> = {};
+				const order: string[] = [];
+				for (const c of res.items) {
+					byId[c.id] = normalize(c);
+					order.push(c.id);
+				}
+				set({ byId, order, total: res.items.length, loading: false });
+				return;
+			}
 			const merged: ListContactsParams = {
 				filter: state.filter,
 				q: state.search || undefined,

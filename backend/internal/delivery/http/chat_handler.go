@@ -256,6 +256,33 @@ func (h *ChatHandler) ReleaseContact(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, contact)
 }
 
+// BusinessProfile: GET /api/contacts/{id}/business-profile
+// Fetch profil business account WhatsApp (alamat, email, kategori, jam
+// operasional). 200 + null payload kalau bukan business account.
+func (h *ChatHandler) BusinessProfile(w http.ResponseWriter, r *http.Request) {
+	if _, ok := ClaimsFromContext(r.Context()); !ok {
+		writeError(w, http.StatusUnauthorized, "missing auth context")
+		return
+	}
+	idStr := chi.URLParam(r, "id")
+	cid, err := uuid.Parse(idStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact id")
+		return
+	}
+	profile, err := h.uc.BusinessProfile(r.Context(), cid)
+	if err != nil {
+		if errors.Is(err, repository.ErrContactNotFound) {
+			writeError(w, http.StatusNotFound, "contact not found")
+			return
+		}
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	// profile bisa nil kalau bukan business account — biarkan FE handle.
+	writeOK(w, profile)
+}
+
 // ListMessages: GET /api/contacts/{id}/messages?limit=50&offset=0
 func (h *ChatHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
