@@ -7,14 +7,14 @@ Next.js 14 (App Router) + TypeScript + Tailwind + Zustand. Konsumsi REST + WebSo
 ```bash
 # Pertama kali
 cp .env.local.example .env.local      # edit kalau backend tidak di localhost:8080
-npm install
+pnpm install
 
 # Dev (port 3000, auto-reload)
-npm run dev
+pnpm dev
 
 # Production build
-npm run build
-npm start
+pnpm build
+pnpm start
 ```
 
 Buka **http://localhost:3000** → akan auto-redirect ke `/login`.
@@ -98,8 +98,8 @@ types/
 ## Build verification
 
 ```bash
-npm run typecheck   # tsc --noEmit, harus 0 error
-npm run build       # Next.js production build
+pnpm typecheck   # tsc --noEmit, harus 0 error
+pnpm build       # Next.js production build
 ```
 
 ## Troubleshooting
