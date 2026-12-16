@@ -18,6 +18,7 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 
 	"github.com/zs/wa-team-chat/backend/internal/domain"
+	"github.com/zs/wa-team-chat/backend/internal/routing"
 	"github.com/zs/wa-team-chat/backend/internal/whatsapp"
 )
 
@@ -44,14 +45,18 @@ type Sender interface {
 
 // Options untuk Handler.
 type Options struct {
-	Session    string // satu-satunya nama sesi yang dilayani (default "default")
-	APIKey     APIKey
-	WA         WhatsApp
-	Sender     Sender
-	Limiter    *SendLimiter
-	Store      *ConfigStore
-	HTTPClient *http.Client // untuk mengunduh file.url
-	StartedAt  time.Time
+	Session string // satu-satunya nama sesi yang dilayani (default "default")
+	APIKey  APIKey
+	WA      WhatsApp
+	Sender  Sender
+	Limiter *SendLimiter
+	// GroupLimiter dipakai untuk kiriman yang dialihkan/disalin ke grup
+	// (biasanya lebih lambat). nil = pakai Limiter.
+	GroupLimiter *SendLimiter
+	Router       Router // nil = tanpa aturan rute
+	Store        *ConfigStore
+	HTTPClient   *http.Client // untuk mengunduh file.url
+	StartedAt    time.Time
 }
 
 // Handler melayani endpoint gaya WAHA.
@@ -527,15 +532,32 @@ func (h *Handler) doSendText(w http.ResponseWriter, r *http.Request, b sendBody)
 		return
 	}
 	jid, ok := h.readyToSend(w, b.Session, b.ChatID)
-	if !ok || !h.waitTurn(w, r) {
+	if !ok {
 		return
 	}
-	msg, contact, err := h.opt.Sender.SendTextToJID(r.Context(), jid, b.Text, ParseMessageID(b.ReplyTo))
+	plan := h.plan(r.Context(), jid, b.Text)
+	sendJID, text, replyTo, lim := jid, b.Text, ParseMessageID(b.ReplyTo), h.opt.Limiter
+	if rd := plan.Redirect; rd != nil {
+		// Nomor alias: kirim ke grup. Klien tetap melihat kiriman ke nomor
+		// yang ia minta; balasan (reply_to) tidak berlaku di grup tujuan.
+		sendJID, text, replyTo, lim = rd.TargetJID, textFor(rd, b.Text), "", h.groupLimiter()
+	}
+	if !waitWith(w, r, lim) {
+		return
+	}
+	msg, contact, err := h.opt.Sender.SendTextToJID(r.Context(), sendJID, text, replyTo)
+	if plan.Redirect != nil {
+		h.logRoute(r.Context(), plan.Redirect, routing.KindRedirect, jid, msg, err)
+	}
 	if err != nil {
-		log.Printf("[waha] sendText ke %s: %v", jid, err)
+		log.Printf("[waha] sendText ke %s: %v", sendJID, err)
 		writeErr(w, http.StatusInternalServerError, "gagal mengirim pesan: "+err.Error())
 		return
 	}
+	if plan.Redirect != nil {
+		contact = &domain.Contact{ID: contact.ID, JID: jid}
+	}
+	h.sendCopies(plan.Copies, jid, b.Text)
 	writeJSON(w, http.StatusCreated, h.sentPayload(msg, contact))
 }
 

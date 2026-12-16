@@ -56,6 +56,7 @@ func main() {
 	statusRepo := repository.NewStatusRepository(pool)
 	templateRepo := repository.NewTemplateRepository(pool)
 	reactionRepo := repository.NewReactionRepository(pool)
+	routeRepo := repository.NewRouteRepository(pool)
 
 	// 4. Auth (JWT) usecase + seed admin
 	jwtMgr := jwt.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
@@ -132,6 +133,7 @@ func main() {
 	statusUC := usecase.NewStatusUseCase(statusRepo, waManager, hub)
 	templateUC := usecase.NewTemplateUseCase(templateRepo)
 	newsletterUC := usecase.NewNewsletterUseCase(contactRepo, waManager, hub)
+	routeUC := usecase.NewRouteUseCase(routeRepo, waManager)
 
 	// 8. HTTP handlers
 	mediaHandler, err := httpDelivery.NewMediaHandler(cfg.UploadsDir)
@@ -140,20 +142,21 @@ func main() {
 	}
 
 	router := httpDelivery.NewRouter(httpDelivery.RouterDeps{
-		AuthHandler:     httpDelivery.NewAuthHandler(authUC),
-		WhatsAppHandler: httpDelivery.NewWhatsAppHandler(whatsappUC),
-		ChatHandler:     httpDelivery.NewChatHandler(chatUC),
-		TagHandler:      httpDelivery.NewTagHandler(tagUC),
-		MediaHandler:    mediaHandler,
-		WSHandler:       httpDelivery.NewWSHandler(hub, jwtMgr, cfg.CORSOrigins),
-		UserHandler:     httpDelivery.NewUserHandler(userUC),
-		AdminHandler:    httpDelivery.NewAdminHandler(userRepo, contactRepo, messageRepo, waManager),
-		GroupHandler:    httpDelivery.NewGroupHandler(groupUC),
-		StatusHandler:   httpDelivery.NewStatusHandler(statusUC),
+		AuthHandler:       httpDelivery.NewAuthHandler(authUC),
+		WhatsAppHandler:   httpDelivery.NewWhatsAppHandler(whatsappUC),
+		ChatHandler:       httpDelivery.NewChatHandler(chatUC),
+		TagHandler:        httpDelivery.NewTagHandler(tagUC),
+		MediaHandler:      mediaHandler,
+		WSHandler:         httpDelivery.NewWSHandler(hub, jwtMgr, cfg.CORSOrigins),
+		UserHandler:       httpDelivery.NewUserHandler(userUC),
+		AdminHandler:      httpDelivery.NewAdminHandler(userRepo, contactRepo, messageRepo, waManager),
+		GroupHandler:      httpDelivery.NewGroupHandler(groupUC),
+		StatusHandler:     httpDelivery.NewStatusHandler(statusUC),
 		TemplateHandler:   httpDelivery.NewTemplateHandler(templateUC),
 		NewsletterHandler: httpDelivery.NewNewsletterHandler(newsletterUC),
-		JWTManager:      jwtMgr,
-		CORSOrigins:     cfg.CORSOrigins,
+		RouteHandler:      httpDelivery.NewRouteHandler(routeUC),
+		JWTManager:        jwtMgr,
+		CORSOrigins:       cfg.CORSOrigins,
 	})
 
 	// 8. Auto-reconnect WhatsApp jika sudah ada session sebelumnya
@@ -183,7 +186,7 @@ func main() {
 	// 9. API kompatibel WAHA (listener terpisah, hanya bila WAHA_API_KEY diisi).
 	var wahaSrv *http.Server
 	if cfg.WAHA.Enabled() {
-		wahaSrv = startWAHAServer(cfg.WAHA, wahaStore, waManager, chatUC)
+		wahaSrv = startWAHAServer(cfg.WAHA, wahaStore, waManager, chatUC, routeUC)
 	} else {
 		log.Printf("[waha] API kompatibel WAHA nonaktif (WAHA_API_KEY kosong)")
 	}

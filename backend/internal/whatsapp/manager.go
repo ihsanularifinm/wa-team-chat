@@ -753,6 +753,11 @@ func (m *Manager) requireConnectedClient() (*whatsmeow.Client, error) {
 	if c == nil || !c.IsConnected() {
 		return nil, errors.New("whatsapp tidak terhubung")
 	}
+	// Saat fase QR klien sudah tersambung ke server tapi belum login;
+	// query (grup, kontak, dll.) akan menggantung sampai timeout.
+	if !c.IsLoggedIn() {
+		return nil, errors.New("whatsapp belum login (pindai QR dulu)")
+	}
 	return c, nil
 }
 

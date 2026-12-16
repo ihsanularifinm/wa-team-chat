@@ -79,3 +79,7 @@ Isian di aplikasi klien:
 Endpoint yang didukung: `GET /api/sessions`, `GET|PUT|DELETE /api/sessions/{sesi}`, `POST /api/sessions` serta `/start`, `/stop`, `/restart`, `/logout`, `GET /api/sessions/{sesi}/me`, `GET /api/{sesi}/auth/qr` (`?format=raw` atau `Accept: application/json`), `POST /api/sendText`, `/api/sendImage`, `/api/sendFile`, `/api/sendVideo`, `/api/sendVoice`, `/api/sendSeen`, `/api/startTyping`, `/api/stopTyping`, `GET /api/contacts/check-exists`, `GET /api/server/version`, `/ping`, `/health`.
 
 Webhook (`message`, `message.any`, `message.ack`, `session.status`) dikirim ke `WHATSAPP_HOOK_URL` atau ke `config.webhooks` yang diset klien lewat `POST/PUT /api/sessions`. Kiriman API dibatasi `WAHA_SEND_PER_MINUTE` dengan jeda acak antarpesan. Daftar env lengkap di [`backend/.env.example`](./backend/.env.example); keputusan desain di [ADR 0001](./docs/adr/0001-api-kompatibel-waha.md).
+
+### Rute grup
+
+Di **Admin → Rute Grup**, admin bisa mengatur pesan dari aplikasi lain supaya **dialihkan ke grup** (nomor alias → grup) atau **disalin ke grup pemantau** (berdasarkan nomor dan/atau kata dalam pesan), dengan opsi menyembunyikan data pribadi. Aplikasi pengirim tidak tahu pesannya dialihkan. Setiap pengalihan dan perubahan aturan tercatat. Detail di [ADR 0002](./docs/adr/0002-rute-grup.md).
