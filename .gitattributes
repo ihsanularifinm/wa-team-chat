@@ -1,0 +1,3 @@
+# Skrip shell wajib LF supaya hook dan skrip jalan di Linux/macOS.
+.githooks/* text eol=lf
+*.sh text eol=lf

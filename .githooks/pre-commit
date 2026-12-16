@@ -1,0 +1,17 @@
+#!/usr/bin/env sh
+set -e
+
+branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+case "$branch" in
+  main|staging)
+    echo "ERROR: Dilarang commit langsung ke branch '$branch'."
+    echo "Buat branch kerja (mis. feat/nama-fitur) dari 'main', lalu buka Pull Request."
+    exit 1
+    ;;
+esac
+
+# Jangan sampai file .env ikut ter-commit.
+if git diff --cached --name-only | grep -Eq '(^|/)\.env($|\.local$|\..*\.local$)'; then
+  echo "ERROR: File .env ikut di-stage. Keluarkan dengan: git restore --staged <file>"
+  exit 1
+fi

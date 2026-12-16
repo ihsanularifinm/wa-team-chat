@@ -1,0 +1,8 @@
+# Review wajib dari pemilik repo untuk jalur berisiko.
+*                                   @ihsanularifinm
+/backend/migrations/                @ihsanularifinm
+/backend/internal/delivery/http/middleware.go @ihsanularifinm
+/backend/internal/usecase/auth_usecase.go     @ihsanularifinm
+/backend/internal/wahacompat/       @ihsanularifinm
+/docker-compose.yml                 @ihsanularifinm
+/.github/                           @ihsanularifinm
