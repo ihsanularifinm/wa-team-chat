@@ -3,7 +3,9 @@ package wahacompat
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +20,17 @@ import (
 	"github.com/zs/wa-team-chat/backend/internal/whatsapp"
 )
 
-const testKey = "kunci-rahasia-contoh-123"
+// testKey dibuat acak setiap tes berjalan supaya tidak ada nilai mirip
+// kunci API yang tertulis di repo.
+var testKey = randomTestKey()
+
+func randomTestKey() string {
+	b := make([]byte, 18)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
 
 type fakeWA struct {
 	st        whatsapp.Status

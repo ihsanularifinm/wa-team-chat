@@ -69,17 +69,18 @@ func TestMessageIDRoundTrip(t *testing.T) {
 }
 
 func TestAPIKey(t *testing.T) {
-	k := NewAPIKey("kunci-rahasia-contoh-123")
-	if !k.Valid("kunci-rahasia-contoh-123") {
+	k := NewAPIKey(testKey)
+	if !k.Valid(testKey) {
 		t.Fatal("kunci benar ditolak")
 	}
-	if k.Valid("kunci-rahasia-contoh-12") || k.Valid("") {
+	if k.Valid(testKey[:len(testKey)-1]) || k.Valid("") {
 		t.Fatal("kunci salah diterima")
 	}
 
-	sum := sha512.Sum512([]byte("kunci-hash-contoh-456"))
+	other := randomTestKey()
+	sum := sha512.Sum512([]byte(other))
 	hk := NewAPIKey("sha512:" + hex.EncodeToString(sum[:]))
-	if !hk.Valid("kunci-hash-contoh-456") {
+	if !hk.Valid(other) {
 		t.Fatal("kunci hash benar ditolak")
 	}
 	if hk.Valid("sha512:" + hex.EncodeToString(sum[:])) {
@@ -92,7 +93,7 @@ func TestAPIKey(t *testing.T) {
 }
 
 func TestAPIKeyMiddleware(t *testing.T) {
-	k := NewAPIKey("kunci-rahasia-contoh-123")
+	k := NewAPIKey(testKey)
 	h := k.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -108,14 +109,14 @@ func TestAPIKeyMiddleware(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
-	req.Header.Set("X-Api-Key", "kunci-rahasia-contoh-123")
+	req.Header.Set("X-Api-Key", testKey)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("header benar: status %d", rec.Code)
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/api/x?x-api-key=kunci-rahasia-contoh-123", nil)
+	req = httptest.NewRequest(http.MethodGet, "/api/x?x-api-key="+testKey, nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent {

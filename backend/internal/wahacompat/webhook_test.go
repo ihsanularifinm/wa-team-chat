@@ -81,7 +81,8 @@ func incoming() (*domain.Message, *domain.Contact) {
 }
 
 func TestWebhookIncomingMessage(t *testing.T) {
-	d, cap := newTestDispatcher(t, WebhookConfig{Events: []string{EventMessage}, HMAC: &WebhookHMAC{Key: "kunci-hmac"}})
+	hmacKey := randomTestKey()
+	d, cap := newTestDispatcher(t, WebhookConfig{Events: []string{EventMessage}, HMAC: &WebhookHMAC{Key: hmacKey}})
 	m, c := incoming()
 	d.Notify("message_in", map[string]any{"message": m, "contact": c})
 	waitHook(t, cap)
@@ -111,7 +112,7 @@ func TestWebhookIncomingMessage(t *testing.T) {
 		t.Errorf("timestamp = %v", p["timestamp"])
 	}
 	h := cap.headers[0]
-	if h.Get("X-Webhook-Hmac") != SignHMAC("kunci-hmac", cap.bodies[0]) || h.Get("X-Webhook-Hmac-Algorithm") != "sha512" {
+	if h.Get("X-Webhook-Hmac") != SignHMAC(hmacKey, cap.bodies[0]) || h.Get("X-Webhook-Hmac-Algorithm") != "sha512" {
 		t.Error("header HMAC salah")
 	}
 	if h.Get("X-Webhook-Request-Id") == "" || h.Get("X-Webhook-Timestamp") == "" {
