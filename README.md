@@ -56,8 +56,8 @@ air
 
 ```bash
 cd frontend
-npm install
-npm run dev
+pnpm install
+pnpm dev
 ```
 
 Detail backend: [`backend/README.md`](./backend/README.md).
