@@ -20,6 +20,7 @@ import (
 	"github.com/zs/wa-team-chat/backend/internal/domain"
 	"github.com/zs/wa-team-chat/backend/internal/repository"
 	"github.com/zs/wa-team-chat/backend/internal/usecase"
+	"github.com/zs/wa-team-chat/backend/internal/wahacompat"
 	"github.com/zs/wa-team-chat/backend/internal/whatsapp"
 	"github.com/zs/wa-team-chat/backend/internal/ws"
 	"github.com/zs/wa-team-chat/backend/pkg/jwt"
@@ -72,6 +73,11 @@ func main() {
 	}
 
 	// 5. WhatsApp manager (whatsmeow)
+	deviceOS, err := whatsapp.ApplyDeviceIdentity(cfg.DeviceOS, cfg.DevicePlatform)
+	if err != nil {
+		log.Fatalf("device identity: %v", err)
+	}
+	log.Printf("[whatsapp] nama perangkat tertaut: %s (%s)", cfg.DevicePlatform, deviceOS)
 	waLogger := waLog.Stdout("WAClient", "INFO", true)
 	waContainer, err := whatsapp.NewSQLStore(rootCtx, cfg.WhatsAppSessionDB, waLog.Stdout("WAStore", "WARN", true))
 	if err != nil {
@@ -99,12 +105,25 @@ func main() {
 	waHandler.SetReactionRepo(reactionRepo)
 
 	// 6. WebSocket hub + inject sebagai Notifier ke whatsapp components.
+	//    Bila API kompatibel WAHA aktif, event juga diteruskan ke webhook.
 	hub := ws.NewHub()
-	waManager.SetNotifier(hub)
-	waHandler.SetNotifier(hub)
+	var notifier whatsapp.Notifier = hub
+	var wahaDispatcher *wahacompat.Dispatcher
+	var wahaStore *wahacompat.ConfigStore
+	if cfg.WAHA.Enabled() {
+		wahaStore, err = wahacompat.NewConfigStore(cfg.WAHA.StateFile)
+		if err != nil {
+			log.Fatalf("waha state: %v", err)
+		}
+		wahaDispatcher = newWAHADispatcher(cfg.WAHA, wahaStore, waManager, messageRepo, contactRepo)
+		wahaDispatcher.Start(rootCtx)
+		notifier = whatsapp.Fanout{hub, wahaDispatcher}
+	}
+	waManager.SetNotifier(notifier)
+	waHandler.SetNotifier(notifier)
 
 	// 7. Use cases (chat butuh wa manager + hub untuk send + broadcast)
-	chatUC := usecase.NewChatUseCase(contactRepo, messageRepo, tagRepo, waManager, media, hub)
+	chatUC := usecase.NewChatUseCase(contactRepo, messageRepo, tagRepo, waManager, media, notifier)
 	chatUC.SetReactionRepo(reactionRepo)
 	whatsappUC := usecase.NewWhatsAppUseCase(waManager)
 	tagUC := usecase.NewTagUseCase(tagRepo, hub)
@@ -161,8 +180,21 @@ func main() {
 		}
 	}()
 
+	// 9. API kompatibel WAHA (listener terpisah, hanya bila WAHA_API_KEY diisi).
+	var wahaSrv *http.Server
+	if cfg.WAHA.Enabled() {
+		wahaSrv = startWAHAServer(cfg.WAHA, wahaStore, waManager, chatUC)
+	} else {
+		log.Printf("[waha] API kompatibel WAHA nonaktif (WAHA_API_KEY kosong)")
+	}
+
 	<-rootCtx.Done()
 	log.Println("[server] shutting down...")
+	if wahaSrv != nil {
+		wahaCtx, wahaCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = wahaSrv.Shutdown(wahaCtx)
+		wahaCancel()
+	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
