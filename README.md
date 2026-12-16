@@ -61,3 +61,21 @@ pnpm dev
 ```
 
 Detail backend: [`backend/README.md`](./backend/README.md).
+
+## API kompatibel WAHA (opsional)
+
+Backend bisa dipasang sebagai provider "WAHA (server sendiri)" di aplikasi lain, memakai nomor WhatsApp yang sama dengan inbox tim. Pesan yang dikirim aplikasi lain tetap tercatat di inbox dengan label pengirim "API".
+
+Aktifkan dengan mengisi `WAHA_API_KEY` (minimal 16 karakter) di `backend/.env`. Backend lalu membuka listener kedua mulai port `3000` (naik satu bila terpakai; alamat persisnya tampil di log `[waha]`). Arahkan domain WAHA (wajib https bila diakses dari internet) ke port itu lewat reverse proxy.
+
+Isian di aplikasi klien:
+
+| Isian | Nilai |
+| --- | --- |
+| Alamat server WAHA | domain https yang diarahkan ke listener WAHA |
+| API Key | nilai `WAHA_API_KEY` |
+| Nama sesi | kosongkan atau `default` (sesuai `WAHA_SESSION_NAME`) |
+
+Endpoint yang didukung: `GET /api/sessions`, `GET|PUT|DELETE /api/sessions/{sesi}`, `POST /api/sessions` serta `/start`, `/stop`, `/restart`, `/logout`, `GET /api/sessions/{sesi}/me`, `GET /api/{sesi}/auth/qr` (`?format=raw` atau `Accept: application/json`), `POST /api/sendText`, `/api/sendImage`, `/api/sendFile`, `/api/sendVideo`, `/api/sendVoice`, `/api/sendSeen`, `/api/startTyping`, `/api/stopTyping`, `GET /api/contacts/check-exists`, `GET /api/server/version`, `/ping`, `/health`.
+
+Webhook (`message`, `message.any`, `message.ack`, `session.status`) dikirim ke `WHATSAPP_HOOK_URL` atau ke `config.webhooks` yang diset klien lewat `POST/PUT /api/sessions`. Kiriman API dibatasi `WAHA_SEND_PER_MINUTE` dengan jeda acak antarpesan. Daftar env lengkap di [`backend/.env.example`](./backend/.env.example); keputusan desain di [ADR 0001](./docs/adr/0001-api-kompatibel-waha.md).

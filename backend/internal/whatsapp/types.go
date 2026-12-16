@@ -34,3 +34,16 @@ type Notifier interface {
 type noopNotifier struct{}
 
 func (noopNotifier) Notify(string, interface{}) {}
+
+// Fanout meneruskan setiap event ke beberapa Notifier (mis. hub WebSocket
+// dan webhook API kompatibel WAHA). Notifier anggota tidak boleh memblokir.
+type Fanout []Notifier
+
+// Notify memanggil semua anggota secara berurutan.
+func (f Fanout) Notify(eventType string, data interface{}) {
+	for _, n := range f {
+		if n != nil {
+			n.Notify(eventType, data)
+		}
+	}
+}

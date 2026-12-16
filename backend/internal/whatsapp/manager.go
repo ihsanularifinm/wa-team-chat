@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -148,6 +149,7 @@ func (m *Manager) Connect(ctx context.Context) error {
 		}
 		m.setState(StateQR)
 		if err := client.Connect(); err != nil {
+			m.resetAfterConnectError(client)
 			return fmt.Errorf("connect: %w", err)
 		}
 		go m.listenQR(qrChan)
@@ -155,10 +157,26 @@ func (m *Manager) Connect(ctx context.Context) error {
 		// Sudah login -> reconnect saja
 		m.setState(StateConnecting)
 		if err := client.Connect(); err != nil {
+			m.resetAfterConnectError(client)
 			return fmt.Errorf("connect: %w", err)
 		}
 	}
 	return nil
+}
+
+// resetAfterConnectError mengembalikan state ke disconnected bila dial ke
+// server WhatsApp gagal. Tanpa ini state tertinggal "qr"/"connecting" dan
+// status terlihat menunggu scan padahal tidak ada QR yang akan datang.
+func (m *Manager) resetAfterConnectError(client *whatsmeow.Client) {
+	m.mu.Lock()
+	if m.client == client {
+		m.client = nil
+		m.qrText = ""
+		m.state = StateDisconnected
+		m.lastEvt = time.Now()
+	}
+	m.mu.Unlock()
+	m.notify("wa_disconnected", map[string]string{"reason": "connect_failed"})
 }
 
 // listenQR menerima event dari channel QR whatsmeow (code, success, timeout, dll).
@@ -1183,4 +1201,72 @@ func (m *Manager) SubscribeNewsletterLiveUpdates(ctx context.Context, jidStr str
 		return 0, fmt.Errorf("parse jid: %w", err)
 	}
 	return c.NewsletterSubscribeLiveUpdates(ctx, jid)
+}
+
+// NumberCheck adalah hasil pengecekan satu nomor ke server WhatsApp.
+type NumberCheck struct {
+	Query string // nomor yang ditanyakan (digit saja)
+	JID   string // JID terdaftar (kosong kalau tidak terdaftar)
+	IsIn  bool   // true kalau nomor punya akun WhatsApp
+}
+
+// CheckNumbers menanyakan ke server WhatsApp apakah nomor-nomor berikut
+// terdaftar. Input digit saja dengan kode negara (mis. "62812...").
+func (m *Manager) CheckNumbers(ctx context.Context, phones []string) ([]NumberCheck, error) {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return nil, err
+	}
+	queries := make([]string, len(phones))
+	for i, p := range phones {
+		queries[i] = "+" + p
+	}
+	resp, err := c.IsOnWhatsApp(ctx, queries)
+	if err != nil {
+		return nil, fmt.Errorf("is on whatsapp: %w", err)
+	}
+	out := make([]NumberCheck, 0, len(resp))
+	for _, r := range resp {
+		nc := NumberCheck{Query: strings.TrimPrefix(r.Query, "+"), IsIn: r.IsIn}
+		if r.IsIn && !r.JID.IsEmpty() {
+			nc.JID = r.JID.ToNonAD().String()
+		}
+		out = append(out, nc)
+	}
+	return out, nil
+}
+
+// MarkMessagesRead mengirim tanda baca (centang biru) untuk pesan-pesan
+// tertentu di satu chat. sender wajib untuk grup (JID pengirim pesan).
+func (m *Manager) MarkMessagesRead(ctx context.Context, chatJID, senderJID string, ids []string) error {
+	c, err := m.requireConnectedClient()
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	chat, err := types.ParseJID(chatJID)
+	if err != nil {
+		return fmt.Errorf("parse chat jid: %w", err)
+	}
+	sender := chat
+	if senderJID != "" {
+		if sender, err = types.ParseJID(senderJID); err != nil {
+			return fmt.Errorf("parse sender jid: %w", err)
+		}
+	}
+	msgIDs := make([]types.MessageID, len(ids))
+	for i, id := range ids {
+		msgIDs[i] = types.MessageID(id)
+	}
+	return c.MarkRead(ctx, msgIDs, time.Now(), chat, sender)
+}
+
+// HasClient true bila klien whatsmeow masih ada (tersambung atau sedang
+// menyambung ulang). Dipakai lapisan WAHA untuk membedakan STARTING dan STOPPED.
+func (m *Manager) HasClient() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.client != nil
 }
