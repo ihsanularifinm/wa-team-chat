@@ -1,7 +1,7 @@
 // Thin fetch wrapper untuk REST API backend.
 // Header Authorization disuntik otomatis dari authStore (kalau ada token).
 
-import type { AdminStats, BusinessProfile, Contact, ContactListResponse, LoginResponse, Message, MessageListResponse, MessageReaction, MessageTemplate, Paginated, Role, Status, Tag, User, WAQR, WAStatus } from '@/types/api';
+import type { AdminStats, GroupOption, RouteLog, RouteRule, RouteRuleInput, BusinessProfile, Contact, ContactListResponse, LoginResponse, Message, MessageListResponse, MessageReaction, MessageTemplate, Paginated, Role, Status, Tag, User, WAQR, WAStatus } from '@/types/api';
 
 // getToken: hindari import circular dengan store. Auth store harus
 // memanggil setToken setiap perubahan supaya helper ini bisa dipakai
@@ -252,6 +252,16 @@ export const templates = {
 	create: (payload: { shortcut: string; title: string; body: string; team_wide?: boolean }) => req<MessageTemplate>('/api/templates', { method: 'POST', body: JSON.stringify(payload) }),
 	update: (id: string, payload: { shortcut: string; title: string; body: string }) => req<MessageTemplate>('/api/templates/' + id, { method: 'PATCH', body: JSON.stringify(payload) }),
 	remove: (id: string) => req<{ message: string }>('/api/templates/' + id, { method: 'DELETE' }),
+};
+
+// ---------- Rute grup (admin) ----------
+export const routeRules = {
+	list: () => req<{ items: RouteRule[] }>('/api/route-rules'),
+	create: (payload: RouteRuleInput) => req<RouteRule>('/api/route-rules', { method: 'POST', body: JSON.stringify(payload) }),
+	update: (id: string, payload: RouteRuleInput) => req<RouteRule>('/api/route-rules/' + id, { method: 'PATCH', body: JSON.stringify(payload) }),
+	remove: (id: string) => req<{ message: string }>('/api/route-rules/' + id, { method: 'DELETE' }),
+	groups: () => req<{ items: GroupOption[] }>('/api/route-rules/groups'),
+	logs: (limit = 100) => req<{ items: RouteLog[] }>('/api/route-rules/logs?limit=' + limit),
 };
 
 // ---------- Groups ----------

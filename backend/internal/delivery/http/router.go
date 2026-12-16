@@ -25,6 +25,7 @@ type RouterDeps struct {
 	StatusHandler     *StatusHandler
 	TemplateHandler   *TemplateHandler
 	NewsletterHandler *NewsletterHandler
+	RouteHandler      *RouteHandler
 	JWTManager      *jwt.Manager
 	CORSOrigins     []string
 }
@@ -170,6 +171,16 @@ func NewRouter(deps RouterDeps) http.Handler {
 
 				// Dashboard stats — gabungan metric dari beberapa repo.
 				ar.Get("/admin/stats", deps.AdminHandler.Stats)
+
+				// Aturan rute grup untuk API kompatibel WAHA.
+				if deps.RouteHandler != nil {
+					ar.Get("/route-rules", deps.RouteHandler.List)
+					ar.Post("/route-rules", deps.RouteHandler.Create)
+					ar.Get("/route-rules/groups", deps.RouteHandler.Groups)
+					ar.Get("/route-rules/logs", deps.RouteHandler.Logs)
+					ar.Patch("/route-rules/{id}", deps.RouteHandler.Update)
+					ar.Delete("/route-rules/{id}", deps.RouteHandler.Delete)
+				}
 			})
 
 			// ----- Media file (auth required) -----

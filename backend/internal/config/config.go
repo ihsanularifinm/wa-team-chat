@@ -51,6 +51,11 @@ type WAHAConfig struct {
 	SendMinGap    time.Duration
 	SendMaxGap    time.Duration
 
+	// Kiriman yang dialihkan/disalin ke grup (aturan rute) punya ritme sendiri.
+	GroupSendPerMinute int
+	GroupSendMinGap    time.Duration
+	GroupSendMaxGap    time.Duration
+
 	HookURL           string
 	HookEvents        []string
 	HookHMACKey       string
@@ -133,6 +138,7 @@ func loadWAHA(cfg *Config) error {
 	}{
 		{"WAHA_COMPAT_PORT", 3000, &w.Port},
 		{"WAHA_SEND_PER_MINUTE", 20, &w.SendPerMinute},
+		{"WAHA_GROUP_SEND_PER_MINUTE", 10, &w.GroupSendPerMinute},
 		{"WHATSAPP_HOOK_RETRIES_ATTEMPTS", 3, &w.HookRetries},
 	}
 	for _, it := range ints {
@@ -152,6 +158,16 @@ func loadWAHA(cfg *Config) error {
 	}
 	w.SendMinGap = time.Duration(minMs) * time.Millisecond
 	w.SendMaxGap = time.Duration(maxMs) * time.Millisecond
+	gMinMs, err := strconv.Atoi(getEnv("WAHA_GROUP_SEND_DELAY_MIN_MS", "3000"))
+	if err != nil {
+		return fmt.Errorf("WAHA_GROUP_SEND_DELAY_MIN_MS invalid: %w", err)
+	}
+	gMaxMs, err := strconv.Atoi(getEnv("WAHA_GROUP_SEND_DELAY_MAX_MS", "6000"))
+	if err != nil {
+		return fmt.Errorf("WAHA_GROUP_SEND_DELAY_MAX_MS invalid: %w", err)
+	}
+	w.GroupSendMinGap = time.Duration(gMinMs) * time.Millisecond
+	w.GroupSendMaxGap = time.Duration(gMaxMs) * time.Millisecond
 	delay, err := strconv.ParseFloat(getEnv("WHATSAPP_HOOK_RETRIES_DELAY_SECONDS", "2"), 64)
 	if err != nil {
 		return fmt.Errorf("WHATSAPP_HOOK_RETRIES_DELAY_SECONDS invalid: %w", err)

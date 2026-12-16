@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { LayoutDashboard, Users, MessageSquare, Tag, MessageCircle, LogOut } from 'lucide-react';
+import { LayoutDashboard, Users, MessageSquare, Tag, MessageCircle, LogOut, Split } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/stores/auth';
@@ -21,6 +21,7 @@ const NAV: NavItem[] = [
 	{ href: '/admin/users', label: 'Users', icon: Users },
 	{ href: '/admin/whatsapp', label: 'WhatsApp', icon: MessageSquare },
 	{ href: '/admin/tags', label: 'Tags', icon: Tag },
+	{ href: '/admin/routes', label: 'Rute Grup', icon: Split },
 ];
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {

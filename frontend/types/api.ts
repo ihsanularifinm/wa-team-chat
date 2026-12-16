@@ -283,3 +283,51 @@ export type WSEvent =
 	  };
 
 export type WSEventType = WSEvent['type'];
+
+// ---------- Rute grup (API kompatibel WAHA) ----------
+export type RouteKind = 'redirect' | 'copy';
+
+export interface RouteRule {
+	id: string;
+	name: string;
+	kind: RouteKind;
+	match_phone?: string;
+	match_text?: string;
+	target_jid: string;
+	target_name?: string;
+	mask_personal: boolean;
+	is_active: boolean;
+	note?: string;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface RouteRuleInput {
+	name: string;
+	kind: RouteKind;
+	match_phone: string | null;
+	match_text: string | null;
+	target_jid: string;
+	mask_personal: boolean;
+	is_active: boolean;
+	note: string | null;
+}
+
+export interface RouteLog {
+	id: string;
+	rule_id?: string;
+	rule_name: string;
+	action: RouteKind;
+	original_jid: string;
+	target_jid: string;
+	wa_message_id?: string;
+	status: 'sent' | 'failed';
+	error?: string;
+	masked: boolean;
+	created_at: string;
+}
+
+export interface GroupOption {
+	jid: string;
+	name: string;
+}

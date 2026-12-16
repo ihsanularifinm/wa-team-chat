@@ -82,14 +82,17 @@ func startWAHAServer(
 	store *wahacompat.ConfigStore,
 	wa *whatsapp.Manager,
 	chat *usecase.ChatUseCase,
+	routes *usecase.RouteUseCase,
 ) *http.Server {
 	h := wahacompat.NewHandler(wahacompat.Options{
-		Session: cfg.SessionName,
-		APIKey:  wahacompat.NewAPIKey(cfg.APIKey),
-		WA:      wa,
-		Sender:  chat,
-		Limiter: wahacompat.NewSendLimiter(cfg.SendPerMinute, cfg.SendMinGap, cfg.SendMaxGap),
-		Store:   store,
+		Session:      cfg.SessionName,
+		APIKey:       wahacompat.NewAPIKey(cfg.APIKey),
+		WA:           wa,
+		Sender:       chat,
+		Limiter:      wahacompat.NewSendLimiter(cfg.SendPerMinute, cfg.SendMinGap, cfg.SendMaxGap),
+		GroupLimiter: wahacompat.NewSendLimiter(cfg.GroupSendPerMinute, cfg.GroupSendMinGap, cfg.GroupSendMaxGap),
+		Router:       routes,
+		Store:        store,
 	})
 	ln, port, err := wahacompat.ListenFrom(cfg.Host, cfg.Port)
 	if err != nil {
