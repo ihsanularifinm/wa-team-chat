@@ -79,8 +79,9 @@ func NewRouter(deps RouterDeps) http.Handler {
 		// Semua route di bawah perlu JWT (Authorization: Bearer <token>).
 		api.Group(func(p chi.Router) {
 			p.Use(JWTAuth(deps.JWTManager))
-			p.Use(ReadOnlyGuard)
+			// Audit dulu supaya penolakan oleh ReadOnlyGuard ikut tercatat.
 			p.Use(AuditTrail(deps.Auditor))
+			p.Use(ReadOnlyGuard)
 
 			// ----- WhatsApp session management -----
 			p.Route("/whatsapp", func(wr chi.Router) {
