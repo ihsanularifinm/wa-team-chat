@@ -57,6 +57,7 @@ func main() {
 	templateRepo := repository.NewTemplateRepository(pool)
 	reactionRepo := repository.NewReactionRepository(pool)
 	routeRepo := repository.NewRouteRepository(pool)
+	auditor := usecase.NewAuditor(repository.NewAuditRepository(pool))
 
 	// 4. Auth (JWT) usecase + seed admin
 	jwtMgr := jwt.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
@@ -141,8 +142,13 @@ func main() {
 		log.Fatalf("media handler: %v", err)
 	}
 
+	authHandler := httpDelivery.NewAuthHandler(authUC)
+	authHandler.SetAuditor(auditor)
 	router := httpDelivery.NewRouter(httpDelivery.RouterDeps{
-		AuthHandler:       httpDelivery.NewAuthHandler(authUC),
+		AuthHandler:       authHandler,
+		AuditHandler:      httpDelivery.NewAuditHandler(auditor),
+		ChatUC:            chatUC,
+		Auditor:           auditor,
 		WhatsAppHandler:   httpDelivery.NewWhatsAppHandler(whatsappUC),
 		ChatHandler:       httpDelivery.NewChatHandler(chatUC),
 		TagHandler:        httpDelivery.NewTagHandler(tagUC),

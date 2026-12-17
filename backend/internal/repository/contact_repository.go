@@ -35,6 +35,9 @@ const (
 type ContactListOpts struct {
 	AgentID uuid.UUID     // hitung unread_count_for_me; uuid.Nil = skip
 	Filter  ContactFilter // assignment filter
+	// VisibleTo != Nil membatasi hasil ke chat di antrean atau milik agen ini
+	// (peran tanpa izin lihat semua chat, mis. L1).
+	VisibleTo uuid.UUID
 	Query   string        // search query (case-insensitive substring di name/push_name/phone/jid)
 	TagIDs  []uuid.UUID   // intersect: kontak harus punya SEMUA tag IDs ini
 	// Newsletters menentukan apakah hasil hanya newsletter / hanya non-newsletter.
@@ -361,6 +364,10 @@ func (r *contactRepo) List(ctx context.Context, opts ContactListOpts) ([]*domain
 		commonArgs = append(commonArgs, opts.AgentID)
 	case ContactFilterUnassigned:
 		whereParts = append(whereParts, "c.assigned_agent_id IS NULL")
+	}
+	if opts.VisibleTo != uuid.Nil {
+		whereParts = append(whereParts, "(c.assigned_agent_id IS NULL OR c.assigned_agent_id = "+next()+")")
+		commonArgs = append(commonArgs, opts.VisibleTo)
 	}
 
 	// Newsletter filter — default exclude supaya tab DM/Group/Mine tidak

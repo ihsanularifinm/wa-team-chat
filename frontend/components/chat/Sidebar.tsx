@@ -1,6 +1,8 @@
 'use client';
 
 import * as React from 'react';
+
+import { canViewAuditLog, isAdminOrAbove, roleLabel } from '@/types/api';
 import { CircleDot, LogOut, Megaphone, Plus, Search, Settings, UserPlus, Users, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
@@ -83,7 +85,7 @@ export function Sidebar() {
 				<Avatar name={user?.full_name} size={36} />
 				<div className="min-w-0 flex-1">
 					<div className="truncate text-sm font-medium">{user?.full_name || 'Anonim'}</div>
-					<div className="truncate text-xs text-wa-subtext">{user?.role === 'admin' ? 'Admin' : 'Agent'}</div>
+					<div className="truncate text-xs text-wa-subtext">{roleLabel(user?.role)}</div>
 				</div>
 				<button onClick={() => setShowStatus(true)} className="rounded p-2 text-wa-subtext hover:bg-wa-divider" title="Status">
 					<CircleDot className="h-5 w-5" />
@@ -127,8 +129,8 @@ export function Sidebar() {
 						</>
 					)}
 				</div>
-				{user?.role === 'admin' && (
-					<button onClick={() => router.push('/admin')} className="rounded p-2 text-wa-subtext hover:bg-wa-divider" title="Admin">
+				{(isAdminOrAbove(user?.role) || canViewAuditLog(user?.role)) && (
+					<button onClick={() => router.push(isAdminOrAbove(user?.role) ? '/admin' : '/admin/audit')} className="rounded p-2 text-wa-subtext hover:bg-wa-divider" title="Admin">
 						<Settings className="h-5 w-5" />
 					</button>
 				)}

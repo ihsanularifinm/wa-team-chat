@@ -2,9 +2,17 @@ package http
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/zs/wa-team-chat/backend/internal/repository"
+	"github.com/zs/wa-team-chat/backend/internal/usecase"
+
+	"github.com/zs/wa-team-chat/backend/internal/rbac"
 	"github.com/zs/wa-team-chat/backend/pkg/jwt"
 )
 
@@ -20,8 +28,8 @@ func ClaimsFromContext(ctx context.Context) (*jwt.Claims, bool) {
 }
 
 // JWTAuth middleware: memvalidasi token JWT dari:
-//   1. Header `Authorization: Bearer <token>` (prioritas utama), atau
-//   2. Query param `?access_token=<token>` (fallback).
+//  1. Header `Authorization: Bearer <token>` (prioritas utama), atau
+//  2. Query param `?access_token=<token>` (fallback).
 //
 // Query fallback diperlukan untuk resource yang di-load browser langsung
 // via tag <img>/<video>/<audio>/<a> (tidak ada cara attach custom header).
@@ -101,4 +109,66 @@ func RequireSuperAdmin(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// RequirePerm meneruskan request bila peran punya izin p. Pasang setelah JWTAuth.
+func RequirePerm(p rbac.Perm) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims, ok := ClaimsFromContext(r.Context())
+			if !ok {
+				writeError(w, http.StatusUnauthorized, "missing auth context")
+				return
+			}
+			if !rbac.Can(claims.Role, p) {
+				writeError(w, http.StatusForbidden, "akses ditolak")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// ReadOnlyGuard menolak semua aksi tulis (selain GET/HEAD) dari peran yang
+// hanya boleh membaca (QA, auditor). Pasang setelah JWTAuth.
+func ReadOnlyGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claims, ok := ClaimsFromContext(r.Context())
+		if ok && rbac.ReadOnly(claims.Role) && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeError(w, http.StatusForbidden, "peran ini hanya boleh membaca")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ContactAccess memeriksa hak atas chat {id} di URL. reply=true untuk rute
+// yang mengirim sesuatu ke pelanggan (pesan, media, mengetik).
+func ContactAccess(uc *usecase.ChatUseCase, reply bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims, ok := ClaimsFromContext(r.Context())
+			if !ok {
+				writeError(w, http.StatusUnauthorized, "missing auth context")
+				return
+			}
+			cid, err := uuid.Parse(chi.URLParam(r, "id"))
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid contact id")
+				return
+			}
+			if _, err := uc.CheckAccess(r.Context(), cid, claims.UserID, claims.Role, reply); err != nil {
+				switch {
+				case errors.Is(err, repository.ErrContactNotFound), errors.Is(err, usecase.ErrChatHidden):
+					writeError(w, http.StatusNotFound, "contact not found")
+				case errors.Is(err, usecase.ErrForbidden):
+					writeError(w, http.StatusForbidden, "tidak boleh membalas chat ini; ambil alih dulu atau minta lead menugaskan")
+				default:
+					writeError(w, http.StatusInternalServerError, err.Error())
+				}
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }

@@ -9,6 +9,7 @@ import { Modal } from '@/components/ui/Modal';
 import { ApiError, users as usersApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/stores/auth';
+import { ROLE_LABEL, ROLES } from '@/types/api';
 import type { Role, User } from '@/types/api';
 
 const PAGE_SIZE = 50;
@@ -253,9 +254,14 @@ function RoleBadge({ role }: { role: Role }) {
 	const map: Record<Role, { cls: string; icon: React.ReactNode; label: string }> = {
 		superadmin: { cls: 'bg-purple-50 text-purple-700 ring-purple-200', icon: <ShieldAlert className="h-3 w-3" />, label: 'Superadmin' },
 		admin: { cls: 'bg-indigo-50 text-indigo-700 ring-indigo-200', icon: <ShieldCheck className="h-3 w-3" />, label: 'Admin' },
-		agent: { cls: 'bg-slate-50 text-slate-600 ring-slate-200', icon: <UserIcon className="h-3 w-3" />, label: 'Agent' },
+		manager: { cls: 'bg-amber-50 text-amber-700 ring-amber-200', icon: <UserIcon className="h-3 w-3" />, label: ROLE_LABEL.manager },
+		lead: { cls: 'bg-sky-50 text-sky-700 ring-sky-200', icon: <UserIcon className="h-3 w-3" />, label: ROLE_LABEL.lead },
+		agent_l2: { cls: 'bg-emerald-50 text-emerald-700 ring-emerald-200', icon: <UserIcon className="h-3 w-3" />, label: ROLE_LABEL.agent_l2 },
+		agent_l1: { cls: 'bg-slate-50 text-slate-600 ring-slate-200', icon: <UserIcon className="h-3 w-3" />, label: ROLE_LABEL.agent_l1 },
+		qa: { cls: 'bg-pink-50 text-pink-700 ring-pink-200', icon: <UserIcon className="h-3 w-3" />, label: ROLE_LABEL.qa },
+		auditor: { cls: 'bg-gray-100 text-gray-700 ring-gray-300', icon: <UserIcon className="h-3 w-3" />, label: ROLE_LABEL.auditor },
 	};
-	const v = map[role];
+	const v = map[role] ?? map.agent_l1;
 	return (
 		<span className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset', v.cls)}>
 			{v.icon}
@@ -275,7 +281,7 @@ function CreateUserDialog({ allowSuperadmin, onClose }: CreateProps) {
 	const [username, setUsername] = React.useState('');
 	const [password, setPassword] = React.useState('');
 	const [fullName, setFullName] = React.useState('');
-	const [role, setRole] = React.useState<Role>('agent');
+	const [role, setRole] = React.useState<Role>('agent_l1');
 	const [busy, setBusy] = React.useState(false);
 	const [err, setErr] = React.useState<string | null>(null);
 
@@ -517,9 +523,11 @@ function RoleSelect({ value, onChange, allowSuperadmin }: { value: Role; onChang
 			onChange={(e) => onChange(e.target.value as Role)}
 			className="h-10 w-full rounded-md border border-wa-divider bg-white px-3 text-sm text-wa-text focus:border-wa-accent focus:outline-none focus:ring-2 focus:ring-wa-accent/40"
 		>
-			<option value="agent">Agent</option>
-			<option value="admin">Admin</option>
-			{allowSuperadmin && <option value="superadmin">Superadmin</option>}
+			{ROLES.filter((r) => r !== 'superadmin' || allowSuperadmin).map((r) => (
+				<option key={r} value={r}>
+					{ROLE_LABEL[r]}
+				</option>
+			))}
 		</select>
 	);
 }

@@ -12,6 +12,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 
 	"github.com/zs/wa-team-chat/backend/internal/domain"
+	"github.com/zs/wa-team-chat/backend/internal/rbac"
 	"github.com/zs/wa-team-chat/backend/internal/repository"
 	"github.com/zs/wa-team-chat/backend/internal/whatsapp"
 )
@@ -63,6 +64,7 @@ func (noopNotifier) Notify(string, interface{}) {}
 func (u *ChatUseCase) ListContacts(
 	ctx context.Context,
 	agentID uuid.UUID,
+	role string,
 	filter repository.ContactFilter,
 	query string,
 	tagNames []string,
@@ -74,6 +76,9 @@ func (u *ChatUseCase) ListContacts(
 		Query:   query,
 		Limit:   limit,
 		Offset:  offset,
+	}
+	if !rbac.Can(role, rbac.ViewAllChats) {
+		opts.VisibleTo = agentID
 	}
 	if len(tagNames) > 0 && u.tags != nil {
 		ids, err := u.tags.ResolveByNames(ctx, tagNames)
@@ -172,22 +177,8 @@ func (u *ChatUseCase) AssignContact(
 		return nil, err
 	}
 
-	isAdmin := requesterRole == "admin"
-	if !isAdmin {
-		switch {
-		case targetAgentID == nil:
-			// Release: hanya boleh kalau current pegang adalah requester.
-			if current.AssignedAgentID == nil || *current.AssignedAgentID != requesterID {
-				return nil, errors.New("hanya admin atau pemegang saat ini yang boleh release")
-			}
-		case *targetAgentID == requesterID:
-			// Claim self: ok kalau belum di-claim, atau yang pegang adalah requester (no-op).
-			if current.AssignedAgentID != nil && *current.AssignedAgentID != requesterID {
-				return nil, errors.New("kontak sedang dipegang agent lain; minta admin untuk reassign")
-			}
-		default:
-			return nil, errors.New("agent tidak boleh assign ke agent lain")
-		}
+	if !rbac.CanAssign(requesterRole, uuidStr(current.AssignedAgentID), uuidStr(targetAgentID), requesterID.String()) {
+		return nil, ErrForbidden
 	}
 
 	updated, err := u.contacts.UpdateAssignment(ctx, contactID, targetAgentID)
@@ -676,5 +667,42 @@ func (u *ChatUseCase) SetArchive(ctx context.Context, contactID uuid.UUID, archi
 		"jid":         c.JID,
 		"is_archived": archived,
 	})
+	return c, nil
+}
+
+func uuidStr(id *uuid.UUID) *string {
+	if id == nil {
+		return nil
+	}
+	s := id.String()
+	return &s
+}
+
+// ErrChatHidden: chat tidak boleh dilihat peran ini (dijawab 404 supaya
+// keberadaannya tidak bocor).
+var ErrChatHidden = errors.New("chat tidak ditemukan")
+
+// CheckAccess memastikan pengguna boleh melihat chat (dan membalas bila
+// reply=true). Saat membalas chat di antrean, chat otomatis menjadi milik
+// pengguna itu, kecuali perannya boleh membalas chat siapa pun.
+func (u *ChatUseCase) CheckAccess(ctx context.Context, contactID, userID uuid.UUID, role string, reply bool) (*domain.Contact, error) {
+	c, err := u.contacts.FindByID(ctx, contactID, userID)
+	if err != nil {
+		return nil, err
+	}
+	self := userID.String()
+	assigned := uuidStr(c.AssignedAgentID)
+	if !rbac.CanSeeChat(role, assigned, self) {
+		return nil, ErrChatHidden
+	}
+	if !reply {
+		return c, nil
+	}
+	if !rbac.CanReply(role, assigned, self) {
+		return nil, ErrForbidden
+	}
+	if assigned == nil && !rbac.Can(role, rbac.ReplyAny) {
+		return u.AssignContact(ctx, contactID, userID, role, &userID)
+	}
 	return c, nil
 }

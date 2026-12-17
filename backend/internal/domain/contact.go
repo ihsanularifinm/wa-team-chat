@@ -50,3 +50,12 @@ type Contact struct {
 	LastMessageAt         *time.Time `json:"last_message_at,omitempty"`
 	LastMessageSenderName *string    `json:"last_message_sender_name,omitempty"`
 }
+
+// AssignedTo mengembalikan pemegang chat (nil = di antrean). Dipakai hub
+// WebSocket untuk menyaring event per peran.
+func (c *Contact) AssignedTo() *uuid.UUID {
+	if c == nil {
+		return nil
+	}
+	return c.AssignedAgentID
+}

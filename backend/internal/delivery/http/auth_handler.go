@@ -10,8 +10,12 @@ import (
 
 // AuthHandler menangani endpoint /api/auth/*.
 type AuthHandler struct {
-	auth *usecase.AuthUseCase
+	auth  *usecase.AuthUseCase
+	audit *usecase.Auditor
 }
+
+// SetAuditor memasang pencatat audit untuk login berhasil/gagal.
+func (h *AuthHandler) SetAuditor(a *usecase.Auditor) { h.audit = a }
 
 // NewAuthHandler membuat instance AuthHandler.
 func NewAuthHandler(auth *usecase.AuthUseCase) *AuthHandler {
@@ -33,7 +37,11 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := h.auth.Login(r.Context(), req.Username, req.Password)
+	actor := usecase.Actor{Name: req.Username, IP: clientIP(r)}
 	if err != nil {
+		if errors.Is(err, usecase.ErrInvalidCredentials) || errors.Is(err, usecase.ErrUserInactive) {
+			h.audit.Record(r.Context(), actor, "auth.login_failed", "", "", map[string]string{"reason": err.Error()})
+		}
 		switch {
 		case errors.Is(err, usecase.ErrInvalidPayload):
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -46,6 +54,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if result.User != nil {
+		actor.ID, actor.Name, actor.Role = result.User.ID, result.User.Username, result.User.Role
+	}
+	h.audit.Record(r.Context(), actor, "auth.login", "", "", nil)
 	writeOK(w, result)
 }
 

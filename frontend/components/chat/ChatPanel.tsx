@@ -20,6 +20,7 @@ import { useContactsStore } from '@/stores/contacts';
 import { useMessagesStore } from '@/stores/messages';
 import { useTagsStore } from '@/stores/tags';
 import { useWSStore } from '@/stores/ws';
+import { canReply, isReadOnlyRole } from '@/types/api';
 import type { Message } from '@/types/api';
 
 // Stable reference untuk fallback. Selector zustand pakai Object.is compare,
@@ -290,7 +291,19 @@ export function ChatPanel() {
 			</div>
 
 			{/* Input */}
-			{isNewsletter ? <div className="border-t border-wa-divider bg-wa-panel px-4 py-3 text-center text-xs text-wa-subtext">Channel ini bersifat hanya-baca. Anda tidak bisa mengirim pesan ke sini.</div> : <MessageInput contactId={contact.id} replyTo={replyTo} onClearReply={() => setReplyTo(null)} />}
+			{isNewsletter ? (
+				<div className="border-t border-wa-divider bg-wa-panel px-4 py-3 text-center text-xs text-wa-subtext">Channel ini bersifat hanya-baca. Anda tidak bisa mengirim pesan ke sini.</div>
+			) : !canReply(me?.role, contact.assigned_agent_id, me?.id) ? (
+				<div className="border-t border-wa-divider bg-wa-panel px-4 py-3 text-center text-xs text-wa-subtext">
+					{isReadOnlyRole(me?.role)
+						? 'Peran Anda hanya boleh membaca chat.'
+						: contact.assigned_agent_id
+							? 'Chat ini dipegang agen lain. Minta lead untuk menugaskan ulang bila perlu.'
+							: 'Ambil alih chat ini dulu untuk membalas.'}
+				</div>
+			) : (
+				<MessageInput contactId={contact.id} replyTo={replyTo} onClearReply={() => setReplyTo(null)} />
+			)}
 
 			{/* Group info slide-over */}
 			{contact.is_group && <GroupInfoPanel contact={contact} open={showGroupInfo} onClose={() => setShowGroupInfo(false)} />}

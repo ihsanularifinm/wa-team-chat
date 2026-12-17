@@ -1,7 +1,7 @@
 // Thin fetch wrapper untuk REST API backend.
 // Header Authorization disuntik otomatis dari authStore (kalau ada token).
 
-import type { AdminStats, GroupOption, RouteLog, RouteRule, RouteRuleInput, BusinessProfile, Contact, ContactListResponse, LoginResponse, Message, MessageListResponse, MessageReaction, MessageTemplate, Paginated, Role, Status, Tag, User, WAQR, WAStatus } from '@/types/api';
+import type { AdminStats, AuditLog, GroupOption, RouteLog, RouteRule, RouteRuleInput, BusinessProfile, Contact, ContactListResponse, LoginResponse, Message, MessageListResponse, MessageReaction, MessageTemplate, Paginated, Role, Status, Tag, User, WAQR, WAStatus } from '@/types/api';
 
 // getToken: hindari import circular dengan store. Auth store harus
 // memanggil setToken setiap perubahan supaya helper ini bisa dipakai
@@ -252,6 +252,17 @@ export const templates = {
 	create: (payload: { shortcut: string; title: string; body: string; team_wide?: boolean }) => req<MessageTemplate>('/api/templates', { method: 'POST', body: JSON.stringify(payload) }),
 	update: (id: string, payload: { shortcut: string; title: string; body: string }) => req<MessageTemplate>('/api/templates/' + id, { method: 'PATCH', body: JSON.stringify(payload) }),
 	remove: (id: string) => req<{ message: string }>('/api/templates/' + id, { method: 'DELETE' }),
+};
+
+// ---------- Audit log (manager, auditor, admin) ----------
+export const auditLogs = {
+	list: (params: { action?: string; limit?: number; offset?: number } = {}) => {
+		const q = new URLSearchParams();
+		if (params.action) q.set('action', params.action);
+		q.set('limit', String(params.limit ?? 50));
+		q.set('offset', String(params.offset ?? 0));
+		return req<Paginated<AuditLog>>('/api/audit-logs?' + q.toString());
+	},
 };
 
 // ---------- Rute grup (admin) ----------
