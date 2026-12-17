@@ -20,6 +20,7 @@ const (
 type Client struct {
 	UserID   uuid.UUID
 	Username string
+	Role     string
 
 	hub  *Hub
 	conn *websocket.Conn
@@ -27,10 +28,11 @@ type Client struct {
 }
 
 // NewClient membungkus connection + identitas user.
-func NewClient(hub *Hub, conn *websocket.Conn, userID uuid.UUID, username string) *Client {
+func NewClient(hub *Hub, conn *websocket.Conn, userID uuid.UUID, username, role string) *Client {
 	return &Client{
 		UserID:   userID,
 		Username: username,
+		Role:     role,
 		hub:      hub,
 		conn:     conn,
 		send:     make(chan []byte, sendBufferSize),

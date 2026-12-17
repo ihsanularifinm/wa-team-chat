@@ -15,7 +15,7 @@ import (
 //                 WhatsApp session, tags). Tidak bisa lihat / hapus superadmin.
 // - superadmin : root access (kelola admin lain juga). Di-seed dari .env.
 const (
-	RoleAgent      = "agent"
+	RoleAgent      = "agent_l1" // agen garis depan; peran lain ada di internal/rbac
 	RoleAdmin      = "admin"
 	RoleSuperAdmin = "superadmin"
 )

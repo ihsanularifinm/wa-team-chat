@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/zs/wa-team-chat/backend/internal/domain"
+	"github.com/zs/wa-team-chat/backend/internal/rbac"
 	"github.com/zs/wa-team-chat/backend/internal/repository"
 	"github.com/zs/wa-team-chat/backend/pkg/hash"
 )
@@ -254,11 +255,7 @@ func (uc *UserUseCase) DeleteUser(ctx context.Context, actorRole string, actorID
 
 // isValidRole cek apakah string termasuk role yang diizinkan.
 func isValidRole(r string) bool {
-	switch r {
-	case domain.RoleAgent, domain.RoleAdmin, domain.RoleSuperAdmin:
-		return true
-	}
-	return false
+	return rbac.Valid(r)
 }
 
 // trimPtr lower-trim string pointer kalau tidak nil. Dipakai untuk Role.

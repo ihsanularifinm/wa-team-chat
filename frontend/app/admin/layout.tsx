@@ -3,17 +3,19 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { LayoutDashboard, Users, MessageSquare, Tag, MessageCircle, LogOut, Split } from 'lucide-react';
+import { LayoutDashboard, Users, MessageSquare, Tag, MessageCircle, LogOut, Split, ScrollText } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/stores/auth';
 import { useWSStore } from '@/stores/ws';
-import { isAdminOrAbove } from '@/types/api';
+import { canViewAuditLog, isAdminOrAbove, roleLabel } from '@/types/api';
 
 interface NavItem {
 	href: string;
 	label: string;
 	icon: React.ComponentType<{ className?: string }>;
+	// allow: siapa yang boleh membuka menu ini; bawaan admin/superadmin.
+	allow?: (role?: string | null) => boolean;
 }
 
 const NAV: NavItem[] = [
@@ -22,6 +24,7 @@ const NAV: NavItem[] = [
 	{ href: '/admin/whatsapp', label: 'WhatsApp', icon: MessageSquare },
 	{ href: '/admin/tags', label: 'Tags', icon: Tag },
 	{ href: '/admin/routes', label: 'Rute Grup', icon: Split },
+	{ href: '/admin/audit', label: 'Audit Log', icon: ScrollText, allow: canViewAuditLog },
 ];
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
@@ -40,7 +43,9 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 			return;
 		}
 		if (user && !isAdminOrAbove(user.role)) {
-			router.replace('/chat');
+			// Manager dan auditor hanya boleh membuka audit log.
+			const item = NAV.find((n) => n.href !== '/admin' && pathname?.startsWith(n.href));
+			if (!item?.allow?.(user.role)) router.replace(canViewAuditLog(user.role) ? '/admin/audit' : '/chat');
 		}
 	}, [token, user, router]);
 
@@ -53,7 +58,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 		};
 	}, [token, wsConnect, wsDisconnect]);
 
-	if (!token || (user && !isAdminOrAbove(user.role))) return null;
+	const canOpen = (n: NavItem) => (n.allow ? n.allow(user?.role) : isAdminOrAbove(user?.role));
+	if (!token || (user && !isAdminOrAbove(user.role) && !canViewAuditLog(user.role))) return null;
 
 	function handleLogout() {
 		wsDisconnect();
@@ -70,13 +76,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 					<div className="mt-0.5 text-xs text-wa-subtext">
 						{user?.full_name}
 						<span className="ml-1 inline-flex items-center rounded-full border border-wa-accent/30 bg-wa-accent/10 px-1.5 py-0.5 text-[10px] font-medium uppercase text-wa-accent">
-							{user?.role}
+							{roleLabel(user?.role)}
 						</span>
 					</div>
 				</div>
 
 				<nav className="flex-1 space-y-0.5 px-2 py-3">
-					{NAV.map((item) => {
+					{NAV.filter(canOpen).map((item) => {
 						const Icon = item.icon;
 						const active = item.href === '/admin' ? pathname === '/admin' : pathname?.startsWith(item.href);
 						return (

@@ -8,6 +8,8 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 
+	"github.com/zs/wa-team-chat/backend/internal/rbac"
+	"github.com/zs/wa-team-chat/backend/internal/usecase"
 	"github.com/zs/wa-team-chat/backend/pkg/jwt"
 )
 
@@ -26,6 +28,9 @@ type RouterDeps struct {
 	TemplateHandler   *TemplateHandler
 	NewsletterHandler *NewsletterHandler
 	RouteHandler      *RouteHandler
+	AuditHandler      *AuditHandler
+	ChatUC            *usecase.ChatUseCase
+	Auditor           *usecase.Auditor
 	JWTManager      *jwt.Manager
 	CORSOrigins     []string
 }
@@ -74,6 +79,9 @@ func NewRouter(deps RouterDeps) http.Handler {
 		// Semua route di bawah perlu JWT (Authorization: Bearer <token>).
 		api.Group(func(p chi.Router) {
 			p.Use(JWTAuth(deps.JWTManager))
+			// Audit dulu supaya penolakan oleh ReadOnlyGuard ikut tercatat.
+			p.Use(AuditTrail(deps.Auditor))
+			p.Use(ReadOnlyGuard)
 
 			// ----- WhatsApp session management -----
 			p.Route("/whatsapp", func(wr chi.Router) {
@@ -91,20 +99,28 @@ func NewRouter(deps RouterDeps) http.Handler {
 
 			// ----- Inbox (contact + messages) -----
 			p.Get("/contacts", deps.ChatHandler.ListContacts)
-			p.Get("/contacts/{id}/messages", deps.ChatHandler.ListMessages)
-			p.Get("/contacts/{id}/business-profile", deps.ChatHandler.BusinessProfile)
-			p.Post("/contacts/{id}/messages", deps.ChatHandler.SendMessage)
-			p.Post("/contacts/{id}/media", deps.ChatHandler.SendMedia)
-			p.Post("/contacts/{id}/typing", deps.ChatHandler.Typing)
-			p.Post("/contacts/{id}/read-all", deps.ChatHandler.MarkContactRead)
-			p.Post("/contacts/{id}/claim", deps.ChatHandler.ClaimContact)
-			p.Post("/contacts/{id}/release", deps.ChatHandler.ReleaseContact)
-			p.Post("/contacts/{id}/assign", deps.ChatHandler.AssignContact)
-			p.Post("/contacts/{id}/tags", deps.ChatHandler.AttachTag)
-			p.Delete("/contacts/{id}/tags/{tag_id}", deps.ChatHandler.DetachTag)
-			p.Post("/contacts/{id}/pin", deps.ChatHandler.Pin)
-			p.Post("/contacts/{id}/mute", deps.ChatHandler.Mute)
-			p.Post("/contacts/{id}/archive", deps.ChatHandler.Archive)
+			// Akses per chat: L1 hanya chat di antrean dan miliknya; membalas
+			// chat antrean otomatis mengambilnya (lihat internal/rbac).
+			see := ContactAccess(deps.ChatUC, false)
+			reply := ContactAccess(deps.ChatUC, true)
+			p.With(see).Get("/contacts/{id}/messages", deps.ChatHandler.ListMessages)
+			p.With(see).Get("/contacts/{id}/business-profile", deps.ChatHandler.BusinessProfile)
+			p.With(reply).Post("/contacts/{id}/messages", deps.ChatHandler.SendMessage)
+			p.With(reply).Post("/contacts/{id}/media", deps.ChatHandler.SendMedia)
+			p.With(reply).Post("/contacts/{id}/typing", deps.ChatHandler.Typing)
+			p.With(see).Post("/contacts/{id}/read-all", deps.ChatHandler.MarkContactRead)
+			p.With(see).Post("/contacts/{id}/claim", deps.ChatHandler.ClaimContact)
+			p.With(see).Post("/contacts/{id}/release", deps.ChatHandler.ReleaseContact)
+			p.With(see).Post("/contacts/{id}/assign", deps.ChatHandler.AssignContact)
+			p.With(see).Post("/contacts/{id}/tags", deps.ChatHandler.AttachTag)
+			p.With(see).Delete("/contacts/{id}/tags/{tag_id}", deps.ChatHandler.DetachTag)
+			p.With(see).Post("/contacts/{id}/pin", deps.ChatHandler.Pin)
+			p.With(see).Post("/contacts/{id}/mute", deps.ChatHandler.Mute)
+			p.With(see).Post("/contacts/{id}/archive", deps.ChatHandler.Archive)
+
+			if deps.AuditHandler != nil {
+				p.With(RequirePerm(rbac.ViewAuditLog)).Get("/audit-logs", deps.AuditHandler.List)
+			}
 			p.Post("/messages/{id}/read", deps.ChatHandler.MarkRead)
 			p.Post("/messages/{id}/star", deps.ChatHandler.Star)
 			p.Post("/messages/{id}/react", deps.ChatHandler.React)

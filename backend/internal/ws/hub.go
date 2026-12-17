@@ -4,7 +4,32 @@ import (
 	"encoding/json"
 	"log"
 	"sync"
+
+	"github.com/google/uuid"
+
+	"github.com/zs/wa-team-chat/backend/internal/rbac"
 )
+
+// assignable dipenuhi *domain.Contact; dipakai untuk menyaring event chat.
+type assignable interface{ AssignedTo() *uuid.UUID }
+
+// chatOwner mencari pemegang chat di payload event ({"contact": ...}).
+// ok=false bila event tidak terkait satu chat.
+func chatOwner(data interface{}) (owner *string, ok bool) {
+	m, isMap := data.(map[string]any)
+	if !isMap {
+		return nil, false
+	}
+	c, isChat := m["contact"].(assignable)
+	if !isChat || c == nil {
+		return nil, false
+	}
+	if id := c.AssignedTo(); id != nil {
+		s := id.String()
+		return &s, true
+	}
+	return nil, true
+}
 
 // Hub mengelola koneksi WebSocket aktif & melakukan broadcast event ke semua client.
 //
@@ -44,6 +69,7 @@ func (h *Hub) Unregister(c *Client) {
 // Broadcast mengirim event ke semua client. Non-blocking: kalau buffer penuh,
 // event di-drop untuk client itu (tidak menyumbat broadcast lain).
 func (h *Hub) Broadcast(event Event) {
+	owner, isChat := chatOwner(event.Data)
 	payload, err := json.Marshal(event)
 	if err != nil {
 		log.Printf("[ws] marshal event %s: %v", event.Type, err)
@@ -53,6 +79,11 @@ func (h *Hub) Broadcast(event Event) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for c := range h.clients {
+		// Chat yang tidak boleh dilihat peran ini (mis. L1 dan chat milik
+		// agen lain) tidak dikirim lewat WebSocket.
+		if isChat && !rbac.CanSeeChat(c.Role, owner, c.UserID.String()) {
+			continue
+		}
 		select {
 		case c.send <- payload:
 		default:

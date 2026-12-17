@@ -57,7 +57,7 @@ func (h *ChatHandler) ListContacts(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	tagNames := splitCSV(r.URL.Query().Get("tags"))
 
-	items, total, err := h.uc.ListContacts(r.Context(), claims.UserID, filter, query, tagNames, limit, offset)
+	items, total, err := h.uc.ListContacts(r.Context(), claims.UserID, claims.Role, filter, query, tagNames, limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -189,14 +189,21 @@ func (h *ChatHandler) AssignContact(w http.ResponseWriter, r *http.Request) {
 
 	contact, err := h.uc.AssignContact(r.Context(), cid, claims.UserID, claims.Role, targetID)
 	if err != nil {
-		if errors.Is(err, repository.ErrContactNotFound) {
-			writeError(w, http.StatusNotFound, "contact not found")
-			return
-		}
-		writeError(w, http.StatusForbidden, err.Error())
+		writeAssignError(w, err)
 		return
 	}
 	writeOK(w, contact)
+}
+
+func writeAssignError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, repository.ErrContactNotFound):
+		writeError(w, http.StatusNotFound, "contact not found")
+	case errors.Is(err, usecase.ErrForbidden):
+		writeError(w, http.StatusForbidden, "peran Anda tidak boleh memindahkan chat ini")
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
 }
 
 // ClaimContact: POST /api/contacts/{id}/claim

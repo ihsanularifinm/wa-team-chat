@@ -67,6 +67,6 @@ func (h *WSHandler) Upgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := ws.NewClient(h.hub, conn, claims.UserID, claims.Username)
+	client := ws.NewClient(h.hub, conn, claims.UserID, claims.Username, claims.Role)
 	go client.Run()
 }

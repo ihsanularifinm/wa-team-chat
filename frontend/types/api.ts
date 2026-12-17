@@ -1,7 +1,47 @@
 // Types yang mirror JSON dari backend Go.
 // Sumber: backend/internal/domain/*.go + delivery/http/*.go responses.
 
-export type Role = 'superadmin' | 'admin' | 'agent';
+export type Role = 'superadmin' | 'admin' | 'manager' | 'lead' | 'agent_l2' | 'agent_l1' | 'qa' | 'auditor';
+
+// Urutan untuk pilihan peran di form pengguna.
+export const ROLES: Role[] = ['agent_l1', 'agent_l2', 'lead', 'manager', 'qa', 'auditor', 'admin', 'superadmin'];
+
+export const ROLE_LABEL: Record<Role, string> = {
+	superadmin: 'Superadmin',
+	admin: 'Admin',
+	manager: 'Manager',
+	lead: 'Lead',
+	agent_l2: 'Agen L2',
+	agent_l1: 'Agen L1',
+	qa: 'QA',
+	auditor: 'Auditor',
+};
+
+export function roleLabel(role?: string | null): string {
+	if (role === 'agent') return ROLE_LABEL.agent_l1; // peran lama
+	return (role && ROLE_LABEL[role as Role]) || role || '';
+}
+
+// Cermin sebagian internal/rbac di backend. Hanya untuk tampilan: server
+// tetap yang menegakkan izin.
+const READ_ONLY: string[] = ['qa', 'auditor'];
+const REPLY_ANY: string[] = ['lead', 'admin', 'superadmin'];
+
+export function isReadOnlyRole(role?: string | null): boolean {
+	return !!role && READ_ONLY.includes(role);
+}
+
+export function canViewAuditLog(role?: string | null): boolean {
+	return role === 'manager' || role === 'auditor' || isAdminOrAbove(role);
+}
+
+// canReply sejalan dengan rbac.CanReply.
+export function canReply(role: string | null | undefined, assignedTo: string | null | undefined, self: string | null | undefined): boolean {
+	if (!role || isReadOnlyRole(role)) return false;
+	if (REPLY_ANY.includes(role)) return true;
+	if (!assignedTo) return role !== 'manager';
+	return assignedTo === self;
+}
 
 // IsAdminOrAbove sejalan dengan domain.IsAdminOrAbove di backend.
 export function isAdminOrAbove(role?: string | null): role is 'admin' | 'superadmin' {
@@ -330,4 +370,18 @@ export interface RouteLog {
 export interface GroupOption {
 	jid: string;
 	name: string;
+}
+
+// ---------- Audit log ----------
+export interface AuditLog {
+	id: string;
+	actor_id?: string;
+	actor_name?: string;
+	actor_role?: string;
+	action: string;
+	entity_type?: string;
+	entity_id?: string;
+	data: Record<string, unknown>;
+	ip?: string;
+	created_at: string;
 }
